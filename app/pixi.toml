@@ -3,7 +3,7 @@ name = "cogs-app"
 version = "0.0.1"
 description = "A local web page over both Cogs: the updated statement, the review report and Slack drafts."
 channels = ["conda-forge"]
-platforms = ["linux-64", "osx-arm64"]
+platforms = ["linux-64", "osx-arm64", "osx-64", "win-64"]
 
 [dependencies]
 # Standard library only. The Cogs aren't dependencies: the app runs them through

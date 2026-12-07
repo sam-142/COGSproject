@@ -8,7 +8,7 @@ from cog_transactions.shape import to_json
 ORDER = ["needs-routing", "draft", "already-chased", "skip"]
 
 LIST_COLUMNS = [
-    "chase_status", "channel", "card_last4", "cardholder", "merchant_name", "merchant_descriptor", "vendor",
+    "chase_status", "cardholder", "card_last4", "channel", "merchant_name", "merchant_descriptor", "vendor",
     "amount", "currency", "transaction_date", "status", "asks_for", "reason", "draft_id",
     "transaction_id",
 ]
@@ -20,7 +20,7 @@ def _stem(result):
 
 
 def _rows(result):
-    drafts = {d["transaction_id"]: d["id"] for d in result["drafts"]}
+    drafts = {t: d["id"] for d in result["drafts"] for t in d["transaction_ids"]}
     rows = []
     for tx in result["transactions"]:
         p, inf = tx["parsed"], tx["inferred"]
@@ -41,7 +41,7 @@ def _rows(result):
             "draft_id": drafts.get(tx["id"], ""),
             "transaction_id": tx["id"],
         })
-    rows.sort(key=lambda r: (ORDER.index(r["chase_status"]), r["channel"], r["transaction_date"]))
+    rows.sort(key=lambda r: (ORDER.index(r["chase_status"]), r["cardholder"].lower(), r["transaction_date"]))
     return rows
 
 
@@ -50,16 +50,11 @@ def _drafts_md(result):
     lines = [f"# Chase drafts, {period['from']} to {period['to']}" if period else "# Chase drafts", "",
              "Nothing here has been sent. Review each draft, post the ones you want, then record",
              "them with `pixi run sent <the .chase.json file>` so they aren't drafted again.", ""]
-    txs = {tx["id"]: tx for tx in result["transactions"]}
-    groups = {}
     for d in result["drafts"]:
-        groups.setdefault(d["channel"] or "NEEDS ROUTING: card not in context/cards.yaml", []).append(d)
-    for channel in sorted(groups, key=lambda c: (not c.startswith("NEEDS"), c)):
-        lines += [f"## {channel}", ""]
-        for d in groups[channel]:
-            p = txs[d["transaction_id"]]["parsed"]
-            lines += [f"### {d['id']}: {p['merchant_name'] or p['merchant_descriptor']}, {p['amount']:.2f} {p['currency'] or ''}",
-                      "", d["text"].rstrip(), "", "---", ""]
+        to = d["to"] or "NEEDS ROUTING: no name on the export"
+        n = len(d["transaction_ids"])
+        lines += [f"## {to} ({n} charge{'s' if n != 1 else ''})", "", f"`{d['id']}`", "",
+                  d["text"].rstrip(), "", "---", ""]
     return "\n".join(lines)
 
 
@@ -86,10 +81,10 @@ def summary(result):
             continue
         lines.append(f"\n{status} ({len(group)})")
         for r in group:
-            lines.append(f"  {r['channel'] or '-':<11} {(r['merchant_name'] or r['merchant_descriptor'])[:28]:<28} "
+            lines.append(f"  {(r['cardholder'] or '-')[:16]:<16} {(r['merchant_name'] or r['merchant_descriptor'])[:28]:<28} "
                          f"{r['amount']:>9} {r['currency']}  {r['transaction_date']}  {r['status']}")
             if status != "draft":
-                lines.append(f"  {'':<11} {r['reason']}")
+                lines.append(f"  {'':<16} {r['reason']}")
     skipped = [r for r in rows if r["chase_status"] == "skip"]
     if skipped:
         lines.append(f"\nskipped ({len(skipped)}): " + ", ".join(sorted({r['reason'] for r in skipped})))
@@ -97,7 +92,8 @@ def summary(result):
     lines.append(f"\n{c['rows_read']} rows read, {c['transactions']} transactions, "
                  f"{c['duplicates_dropped']} duplicates dropped, {c['pending_superseded']} pending superseded, "
                  f"{c['unparsed_rows']} unparsed")
-    lines.append(f"{c['drafts']} drafts. Nothing has been sent.")
+    lines.append(f"{c['drafts']} messages, one per person, covering {c['charges_in_drafts']} charges. "
+                 "Nothing has been sent.")
     for w in run["warnings"]:
         lines.append(f"WARNING: {w}")
     return "\n".join(lines)

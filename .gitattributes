@@ -1,0 +1,5 @@
+# Launchers: Windows needs CRLF in a .bat, and a Mac shell script must keep LF.
+*.bat      text eol=crlf
+*.command  text eol=lf
+# The built single-file page is ~19 MB of mostly embedded binaries: no text diffs.
+dist/*.html  -diff

@@ -42,7 +42,6 @@ context:
   message_template: context/message-template.md
   # Empty by default: real ones come from an override folder (--context).
   lookup:
-    - context/vendors.yaml
     - context/cards.yaml
   # Which charges are chased and what each message asks.
   settings:

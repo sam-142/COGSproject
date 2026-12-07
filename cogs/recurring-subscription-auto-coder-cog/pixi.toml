@@ -1,9 +1,9 @@
 [workspace]
 name = "recurring-subscription-auto-coder-cog"
 version = "0.0.1"
-description = "Finds recurring charges in Brex card transactions and proposes QuickBooks codings."
+description = "Matches Brex card charges to the OT Vendor Subscription List and fills in their QuickBooks memos."
 channels = ["conda-forge"]
-platforms = ["linux-64", "osx-arm64"]
+platforms = ["linux-64", "osx-arm64", "osx-64", "win-64"]
 
 [dependencies]
 python = ">=3.11"
@@ -21,25 +21,17 @@ auto-coder = { path = ".", editable = true }
 [tasks]
 # --- interfaces ---
 
-# Label recurring charges and propose codings. No model is used.
-#   pixi run code month.csv --history earlier1.csv earlier2.csv [--out DIR]
+# Match the month's charges to the OT Vendor Subscription List and write their
+# memos. No model is used.
+#   pixi run code month.csv --context folder-with-subscription-list.xlsx [--out DIR]
 code = "python -m auto_coder code"
 
-# The same, on the synthetic fixtures and synthetic context shipped with this Cog.
-demo = "python -m auto_coder code evaluation/fixtures/baseline/brex-transactions-2026-09.csv --history evaluation/fixtures/baseline/brex-transactions-2026-07.csv evaluation/fixtures/baseline/brex-transactions-2026-08.csv --context evaluation/fixtures/context"
-
-# Prove the model answers: a one-token completion, not a /models listing,
-# which gateways serve without checking the key or the model.
-check = "python -m auto_coder check"
-
-# Point the Cog at a model. Writes model.json, which survives new shells.
-#   pixi run use              show the current binding
-#   pixi run use local
-#   pixi run use --endpoint http://127.0.0.1:8080/v1 --model qwen2.5-3b-instruct
-use = "python -m auto_coder use"
+# The same, on the synthetic September and the invented subscription list.
+demo = "python -m auto_coder code evaluation/fixtures/baseline/brex-transactions-2026-09.csv --context evaluation/fixtures/subscription-list"
 
 # --- development ---
 test = "pytest -q tests"
 
-# NOTE: no [activation.env], deliberately. Activation variables override what you
-# export in your shell and silently pin every run to the wrong endpoint.
+# NOTE: no [activation.env], deliberately. When a model step is added, activation
+# variables would override what you export in your shell and silently pin every
+# run to the wrong endpoint.

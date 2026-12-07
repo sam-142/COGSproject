@@ -40,8 +40,12 @@ def chase(result, tx_id):
     return by_id(result, tx_id)["inferred"]["chase"]
 
 
+def draft_of(result, tx_id):
+    return next(d for d in result["drafts"] if tx_id in d["transaction_ids"])
+
+
 def draft_text(result, tx_id):
-    return next(d["text"] for d in result["drafts"] if d["transaction_id"] == tx_id)
+    return draft_of(result, tx_id)["text"]
 
 
 def rewrite(src, dst, change):
@@ -78,10 +82,20 @@ def test_every_row_appears_once_and_gets_a_decision(month):
     assert all("chase" in tx["inferred"] for tx in month["transactions"])
 
 
-def test_one_draft_per_chased_charge(month):
-    chased = [tx["id"] for tx in month["transactions"]
-              if tx["inferred"]["chase"]["status"] in ("draft", "needs-routing")]
-    assert sorted(d["transaction_id"] for d in month["drafts"]) == sorted(chased)
+def test_one_message_per_person_covering_every_chased_charge(month):
+    chased = [tx for tx in month["transactions"] if tx["inferred"]["chase"]["status"] in ("draft", "needs-routing")]
+    assert sorted(t for d in month["drafts"] for t in d["transaction_ids"]) == sorted(tx["id"] for tx in chased)
+    people = {tx["parsed"]["cardholder"] for tx in chased}
+    assert sorted(d["to"] for d in month["drafts"]) == sorted(people)
+    for d in month["drafts"]:
+        assert {by_id(month, t)["parsed"]["cardholder"] for t in d["transaction_ids"]} == {d["to"]}
+
+
+def test_a_message_numbers_each_charge_and_its_reply_block(month):
+    d = next(d for d in month["drafts"] if len(d["transaction_ids"]) >= 3)
+    for n, tx_id in enumerate(d["transaction_ids"], start=1):
+        assert f"{n}. ref: {tx_id}" in d["text"]
+    assert d["text"].startswith(f"Hi {d['to']}, accounting needs a few details on {len(d['transaction_ids'])} charges")
 
 
 def test_run_is_strict_with_no_binding(month):
@@ -123,6 +137,22 @@ def test_auto_coder_output_skips_what_it_coded(tmp_path):
     assert chase(result, "tx_0912a")["status"] == "draft"         # not a subscription: chase it
 
 
+def test_charges_the_auto_coder_left_for_next_month_arent_chased(tmp_path):
+    # Brex's export runs to the 1st of the next month; next month's run covers those.
+    period = FIXTURES / "statement-period" / "export.csv"
+    coded = tmp_path / "coded.json"
+    coded.write_text(json.dumps({
+        "run": {"cog": "recurring-subscription-auto-coder-cog"},
+        "transactions": [{"id": i, "inferred": {"coding": {"status": "next-month"}}}
+                         for i in ("tx_1001a", "tx_1001b")],
+    }))
+    result = core.run([period], coded_path=coded)
+    for tx_id in ("tx_1001a", "tx_1001b"):
+        assert chase(result, tx_id)["status"] == "skip"
+        assert chase(result, tx_id)["reason"] == "dated next month: next month's run covers it"
+    assert not any("tx_1001" in t for d in result["drafts"] for t in d["transaction_ids"])
+
+
 def test_other_json_is_refused_as_auto_coder_output(tmp_path):
     bogus = tmp_path / "x.json"
     bogus.write_text('{"run": {"cog": "something-else"}, "transactions": []}')
@@ -136,29 +166,58 @@ def test_routed_to_the_cards_channel(month):
     assert by_id(month, "tx_0910c")["inferred"]["route"]["channel"] == "#card-1290"
 
 
-def test_unknown_card_needs_routing(tmp_path):
+def test_unknown_card_still_goes_to_the_person(tmp_path):
     def change(row):
         if row["Id"] == "tx_0910c":
             row["Last 4"] = "9999"
     result = core.run([rewrite(MONTH, tmp_path / "m.csv", change)])
+    assert chase(result, "tx_0910c")["status"] == "draft"
+    assert draft_of(result, "tx_0910c")["to"] == "Alex Rivera"
+
+
+def test_no_name_on_the_export_needs_routing(tmp_path):
+    def change(row):
+        if row["Id"] == "tx_0910c":
+            row["User"] = ""
+    result = core.run([rewrite(MONTH, tmp_path / "m.csv", change)])
     assert chase(result, "tx_0910c")["status"] == "needs-routing"
-    d = next(d for d in result["drafts"] if d["transaction_id"] == "tx_0910c")
-    assert d["channel"] is None and d["needs_routing"]
+    d = draft_of(result, "tx_0910c")
+    assert d["to"] is None and d["needs_routing"] and d["transaction_ids"] == ["tx_0910c"]
+    assert result["drafts"][0] is d                     # first: a person has to pick who to ask
 
 
 # --- the template ---
 
 def test_custom_template_is_used(tmp_path):
     t = tmp_path / "t.md"
-    t.write_text("{vendor} {amount} {{literal}}\n{reply_form}\n")
+    t.write_text("To {cardholder}: {count} {charges} {{literal}}\n--- each charge ---\n{n}) {vendor} {amount}\n"
+                 "--- after the charges ---\n{reply_form}\n")
     result = core.run([MONTH], template_path=t)
-    assert draft_text(result, "tx_0910c") == "delta 684.40 {literal}\nref: tx_0910c\npurpose:\ndepartment:\nreceipt:\n"
+    d = draft_of(result, "tx_0910c")
+    n = d["transaction_ids"].index("tx_0910c") + 1
+    assert d["text"].startswith(f"To Alex Rivera: {len(d['transaction_ids'])} charges {{literal}}")
+    assert f"{n}) delta-air-lines 684.40" in d["text"]
+    assert f"{n}. ref: tx_0910c\n   purpose:\n   department:\n   receipt:" in d["text"]
 
 
 def test_unknown_placeholder_fails_at_load(tmp_path):
     t = tmp_path / "t.md"
-    t.write_text("Amount: {amonut}\n")
+    t.write_text("Hi\n--- each charge ---\nAmount: {amonut}\n--- after the charges ---\nThanks\n")
     with pytest.raises(context.ContextError, match="amonut"):
+        core.run([MONTH], template_path=t)
+
+
+def test_a_placeholder_in_the_wrong_part_fails_at_load(tmp_path):
+    t = tmp_path / "t.md"                          # {amount} belongs to the line for each charge
+    t.write_text("Hi {amount}\n--- each charge ---\n{merchant}\n--- after the charges ---\nThanks\n")
+    with pytest.raises(context.ContextError, match="in the opening: amount"):
+        core.run([MONTH], template_path=t)
+
+
+def test_a_template_without_its_parts_fails_at_load(tmp_path):
+    t = tmp_path / "t.md"
+    t.write_text("{merchant} {amount}\n")
+    with pytest.raises(context.ContextError, match="--- each charge ---"):
         core.run([MONTH], template_path=t)
 
 
@@ -227,7 +286,7 @@ def test_chase_log_flow(tmp_path, monkeypatch):
     log_path = tmp_path / "chase-log.json"
 
     first = core.run([EXPORT_27], log_path=log_path)
-    assert first["run"]["counts"]["drafts"] == 3
+    assert first["run"]["counts"]["charges_in_drafts"] == 3
     assert not log_path.exists()                     # drafting records nothing
 
     out = tmp_path / "first.chase.json"
@@ -243,12 +302,16 @@ def test_chase_log_flow(tmp_path, monkeypatch):
     validator().validate(as_json(second))
 
 
-def test_sent_can_record_just_some_drafts(tmp_path):
+def test_sent_can_record_one_charge_or_one_message(tmp_path):
     result = core.run([EXPORT_27])
     out = tmp_path / "r.chase.json"
     out.write_text(json.dumps(result, default=shape.to_json))
-    cli.main(["sent", str(out), "--only", "draft-px_0925a", "--log", str(tmp_path / "log.json")])
-    assert [e["transaction_id"] for e in log.read(tmp_path / "log.json")] == ["px_0925a"]
+    cli.main(["sent", str(out), "--only", "px_0925a", "--log", str(tmp_path / "one.json")])
+    assert [e["transaction_id"] for e in log.read(tmp_path / "one.json")] == ["px_0925a"]
+    d = draft_of(result, "px_0925a")
+    cli.main(["sent", str(out), "--only", d["id"], "--log", str(tmp_path / "msg.json")])
+    assert sorted(e["transaction_id"] for e in log.read(tmp_path / "msg.json")) == sorted(d["transaction_ids"])
+    assert {e["to"] for e in log.read(tmp_path / "msg.json")} == {d["to"]}
 
 
 # --- the shared files are copies, and must stay identical ---
@@ -261,7 +324,7 @@ AUTO_CODER = ROOT.parent / "recurring-subscription-auto-coder-cog"
     "src/cog_transactions/__init__.py", "src/cog_transactions/shape.py",
     "src/cog_transactions/load.py", "src/cog_transactions/vendors.py",
     "src/cog_transactions/combine.py",
-    "context/transaction.schema.json", "context/vendors.yaml",
+    "context/transaction.schema.json",
 ])
 def test_shared_file_matches_the_auto_coders_copy(path):
     assert filecmp.cmp(ROOT / path, AUTO_CODER / path, shallow=False), \

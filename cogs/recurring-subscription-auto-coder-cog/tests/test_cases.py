@@ -1,35 +1,27 @@
-"""One section per case folder in evaluation/fixtures/ (copied from sample-data/).
-Each folder's README in sample-data/ says what it tests and what should happen.
-
-"""
+"""The reader, the spreadsheet reader, the outputs, the context folder and the
+command line. One section per concern; the case folders' READMEs in sample-data/
+say what each file is for."""
 import csv
 import filecmp
+import shutil
 from pathlib import Path
+
+from datetime import date
 
 import pytest
 
-from auto_coder import context, core
+from auto_coder import context, core, report
+from auto_coder.subscription_list import SubscriptionList, as_card, as_month
 from cog_transactions import load
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "evaluation" / "fixtures"
 SAMPLE_DATA = ROOT.parents[1] / "sample-data"
+MONTH = FIXTURES / "baseline" / "brex-transactions-2026-09.csv"
+SHEET = FIXTURES / "subscription-list"
 
 
-def run(case, month, history=()):
-    return core.run(FIXTURES / case / month, [FIXTURES / case / h for h in history])
-
-
-def outcome(result, tx_id):
-    tx = next(t for t in result["transactions"] if t["id"] == tx_id)
-    return tx["inferred"]["recurrence"]["label"], tx["inferred"]["coding"]["status"]
-
-
-def missing(result):
-    return {m["vendor"] for m in result["expected_but_missing"]}
-
-
-# --- malformed ---------------------------------------------------------------
+# --- malformed exports --------------------------------------------------------
 
 def test_bad_rows_are_listed_with_a_reason_not_fatal():
     txs, bad, _ = load.load_csv(FIXTURES / "malformed" / "bad-rows.csv")
@@ -43,8 +35,6 @@ def test_bad_rows_are_listed_with_a_reason_not_fatal():
 
 
 def test_money_formatted_amount_is_not_parsed_yet():
-    # "$1,234.56" is rejected. If the real Brex export formats amounts like this,
-    # load.py must learn to read it; until then the row is listed as unparsed.
     _, bad, _ = load.load_csv(FIXTURES / "malformed" / "bad-rows.csv")
     assert any("$1,234.56" in b["reason"] for b in bad)
 
@@ -68,443 +58,382 @@ def test_only_the_required_columns_is_enough():
 
 
 def test_brex_export_is_trimmed_to_the_columns_we_use():
-    txs, _, columns = load.load_csv(FIXTURES / "baseline" / "brex-transactions-2026-09.csv")
-    assert columns == {"file": "brex-transactions-2026-09.csv", "read": 22, "ignored": 48,
-                       "optional_missing": []}
+    txs, _, columns = load.load_csv(MONTH)
+    assert columns == {"file": MONTH.name, "read": 17, "ignored": 53, "optional_missing": []}
     assert txs[0]["parsed"]["transaction_date"].isoformat() == "2026-09-01"   # from 09/01/2026
 
 
+def test_brexs_suggested_coding_isnt_read():
+    # Brex Category and the Integration columns: accounting says they're often wrong.
+    txs, _, _ = load.load_csv(MONTH)
+    assert not {"brex_category", "brex_account", "brex_class", "brex_department", "brex_vendor"} & set(txs[0]["parsed"])
+
+
 def test_declined_charge_is_never_coded():
-    result = core.run(FIXTURES / "declined" / "export.csv")
-    assert outcome(result, "dc_declined") == ("one-off", "not-included")
+    result = core.run(FIXTURES / "declined" / "export.csv", SHEET)
     tx = next(t for t in result["transactions"] if t["id"] == "dc_declined")
-    assert tx["inferred"]["coding"]["reason"] == "declined charge"
+    assert tx["inferred"]["coding"]["status"] == "not-included"
+    assert tx["inferred"]["match"]["reason"] == "declined charge"
 
 
 def test_empty_export_runs_cleanly():
-    result = core.run(FIXTURES / "malformed" / "header-only.csv")
+    result = core.run(FIXTURES / "malformed" / "header-only.csv", SHEET)
     assert result["transactions"] == [] and result["run"]["abstention_rate"] is None
 
 
-# --- subscription-changes ----------------------------------------------------
+# --- the statement runs to the 1st of next month --------------------------------
 
-CHANGES = ("month-2026-09.csv", ["history-2026-07.csv", "history-2026-08.csv"])
-
-
-@pytest.fixture(scope="module")
-def changes():
-    return run("subscription-changes", *CHANGES)
+PERIOD = FIXTURES / "statement-period" / "export.csv"
 
 
-@pytest.mark.parametrize("tx_id, expected", [
-    ("sc_09_figma", ("recurring", "ready")),             # +8%, within tolerance
-    ("sc_09_notion", ("amount-changed", "ready")),        # +15%: entered, and flagged for review
-    ("sc_09_zoom", ("amount-changed", "ready")),          # -50%, a downgrade
-    ("sc_09_hubspot", ("recurring", "ready")),            # unchanged
-    ("sc_09_datadog", ("recurring", "ready")),            # usage-billed, drifting both ways
-    ("sc_09_linear", ("recurring", "ready")),             # moved from card 8823 to 4417
-])
-def test_subscription_changes(changes, tx_id, expected):
-    assert outcome(changes, tx_id) == expected
+def test_charges_dated_next_month_are_left_for_next_months_run(tmp_path):
+    # Brex's export runs Sep 1 to Oct 1; the list's tabs end on the last day.
+    result = core.run(PERIOD, SHEET)
+    assert result["run"]["month"] == "2026-09"
+    by = {t["id"]: t["inferred"] for t in result["transactions"]}
+    for tx_id in ("tx_1001a", "tx_1001b"):                     # GitHub's October renewal; a one-off
+        assert by[tx_id]["match"]["outcome"] == "next-month"
+        assert by[tx_id]["coding"]["status"] == "next-month"
+        assert "next month's run codes it" in by[tx_id]["match"]["reason"]
+    # October's GitHub doesn't take September's row, or make September's a duplicate.
+    assert by["tx_0901a"]["match"]["outcome"] == "matched"
+    upload, review, *_ = report.write(result, tmp_path)
+    assert not any(r["Transaction Date"].startswith("10/") for r in csv.DictReader(upload.open(encoding="utf-8")))
+    outcomes = {r["transaction_id"]: r["outcome"] for r in csv.DictReader(review.open(encoding="utf-8"))}
+    assert outcomes["tx_1001a"] == outcomes["tx_1001b"] == "next-month"
 
 
-# --- long-history ------------------------------------------------------------
-
-LONG = ("month-2026-09.csv", [f"history-2026-{m:02d}.csv" for m in range(3, 9)])
-
-
-@pytest.fixture(scope="module")
-def long_history():
-    return run("long-history", *LONG)
-
-
-def test_six_months_of_history_is_recurring(long_history):
-    assert outcome(long_history, "lh_09_github") == ("recurring", "ready")
+def test_the_rest_of_the_month_is_coded_as_without_them():
+    with_next = core.run(PERIOD, SHEET)
+    without = core.run(MONTH, SHEET)
+    status = lambda r: {t["id"]: t["inferred"]["coding"]["status"] for t in r["transactions"]
+                        if not t["id"].startswith("tx_10")}
+    assert status(with_next) == status(without)
+    assert with_next["run"]["counts"]["coding"]["next-month"] == 2
 
 
-def test_subscription_that_stopped_last_month_is_missing(long_history):
-    assert "miro" in missing(long_history)
+# --- the upload file -----------------------------------------------------------
+
+def test_upload_file_has_exactly_accountings_columns(tmp_path):
+    upload = report.write(core.run(MONTH, SHEET), tmp_path)[0]
+    rows = list(csv.reader(upload.open(encoding="utf-8")))
+    assert rows[0] == ["Transaction Date", "Amount", "Merchant", "Card Last 4", "User", "Memo",
+                       "Department", "Receipt File Name"]
+    first = dict(zip(rows[0], rows[1]))
+    assert first == {"Transaction Date": "09/01/2026", "Amount": "252.00", "Merchant": "GitHub",
+                     "Card Last 4": "4417", "User": "Jordan Lee",
+                     "Memo": "GitHub Paid by OT, Serving Engineering OT",
+                     "Department": "Engineering", "Receipt File Name": ""}
 
 
-def test_subscription_cancelled_months_ago_is_not_missing(long_history):
-    assert "loom" not in missing(long_history)
-
-
-# --- double-charge -----------------------------------------------------------
-
-def test_second_identical_charge_is_flagged():
-    result = run("double-charge", "month-2026-09.csv", ["history-2026-07.csv", "history-2026-08.csv"])
-    flagged = sorted(bool(next(t for t in result["transactions"] if t["id"] == i)["inferred"]["coding"]["review"])
-                     for i in ("dc_09_figma_a", "dc_09_figma_b"))
-    assert flagged == [False, True]                      # the second one flagged as a possible duplicate
-
-
-# --- history-order -----------------------------------------------------------
-
-def test_later_month_is_not_used_as_history():
-    result = run("history-order", "month-2026-08.csv", ["history-2026-07.csv", "later-2026-09.csv"])
-    assert outcome(result, "ho_08_canva")[0] == "new"
-
-
-# --- usage-billing -----------------------------------------------------------
-
-USAGE = ("month-2026-09.csv", ["history-2026-07.csv", "history-2026-08.csv"])
-
-
-@pytest.fixture(scope="module")
-def usage():
-    return run("usage-billing", *USAGE)
-
-
-def recurrence(result, tx_id):
-    return next(t for t in result["transactions"] if t["id"] == tx_id)["inferred"]["recurrence"]
-
-
-def test_usage_billed_jump_is_coded_and_flagged(usage):
-    # Datadog: 500 -> 520 -> 700. Usage-billed, so +35% is a flag, not a block.
-    assert outcome(usage, "ub_09_datadog") == ("recurring", "ready")
-    rec = recurrence(usage, "ub_09_datadog")
-    assert rec["billing"] == "usage"
-    assert rec["amount_flag"] == "amount up 34.6% on last charge (520.00)"
-    coding = next(t for t in usage["transactions"] if t["id"] == "ub_09_datadog")["inferred"]["coding"]
-    assert coding["review"] == rec["amount_flag"]
-    assert rec["evidence"]["vs_last_charge"] == {"last_amount": 520.0, "month": "2026-08",
-                                                  "change_percent": 34.6}
-
-
-def test_fixed_price_jump_still_needs_a_person(usage):
-    # Notion: 120 -> 120 -> 138, and the vendor list says fixed.
-    assert outcome(usage, "ub_09_notion") == ("amount-changed", "ready")
-    coding = next(t for t in usage["transactions"] if t["id"] == "ub_09_notion")["inferred"]["coding"]
-    assert coding["review"].startswith("amount-changed:")
-    assert "up 15% on last charge" in recurrence(usage, "ub_09_notion")["reason"]
-
-
-def test_merchant_not_on_the_list_is_found_through_brex(usage):
-    # Retool isn't on the vendor list; Brex says "Recurring software & SaaS".
-    tx = next(t for t in usage["transactions"] if t["id"] == "ub_09_retool")
-    assert tx["inferred"]["vendor"]["id"] == "retool" and tx["inferred"]["vendor"]["source"] == "export"
-    assert outcome(usage, "ub_09_retool") == ("recurring", "ready")
-    # No coding rule for it: the account comes from the Brex charge itself.
-    assert tx["inferred"]["coding"]["from"]["ACCOUNT"] == "export"
-    assert tx["inferred"]["recurrence"]["amount_flag"].startswith("amount up 54.1%")
-
-
-def test_monthly_contractor_is_not_a_subscription(usage):
-    # Same amount every month, but Brex's category isn't a subscription one.
-    assert outcome(usage, "ub_09_contractor") == ("one-off", "not-included")
-
-
-def test_vendor_sources_are_counted(usage):
-    assert usage["run"]["counts"]["vendor_sources"] == {"context": 2, "export": 2}
-    assert usage["run"]["counts"]["amount_flags"] == 2
-
-
-def test_one_month_alone_gives_likely_recurring_not_new():
-    result = run("usage-billing", "month-2026-09.csv")
-    assert recurrence(result, "ub_09_retool")["label"] == "likely-recurring"
-    assert recurrence(result, "ub_09_retool")["source"] == "export"
-    assert "Brex categorises it as recurring software" in recurrence(result, "ub_09_retool")["reason"]
-    assert recurrence(result, "ub_09_datadog")["label"] == "likely-recurring"
-    assert outcome(result, "ub_09_contractor") == ("one-off", "not-included")
-
-
-# --- an override folder replaces context files one by one --------------------
-
-def test_override_folder_replaces_only_the_files_it_has(tmp_path):
-    # A real vendor list, as tools/vendors_to_yaml.py writes it: names only.
-    (tmp_path / "vendors.yaml").write_text(
-        'status: real\nvendors:\n  - {name: "Datadog"}\n  - {name: "GitHub"}\n  - {name: "Uber", category: "travel"}\n')
-    result = core.run(FIXTURES / "baseline" / "brex-transactions-2026-09.csv",
-                      [FIXTURES / "baseline" / f"brex-transactions-2026-0{m}.csv" for m in (7, 8)],
-                      context_dir=tmp_path)
-    versions = result["run"]["context"]
-    assert versions["vendors"] == {"version": "None", "status": "real", "from": "override"}
-    assert versions["coding-rules"]["from"] == "default"
-    vendor = lambda i: next(t for t in result["transactions"] if t["id"] == i)["inferred"]["vendor"]["id"]
-    assert vendor("tx_0905a") == "datadog" and vendor("tx_0901a") == "github"
-    # AWS isn't on this list, so Brex's Merchant Name stands in for it.
-    aws = next(t for t in result["transactions"] if t["id"] == "tx_0901b")["inferred"]["vendor"]
-    assert (aws["id"], aws["source"], aws["category"]) == ("amazon-web-services", "export", "subscription")
-    assert outcome(result, "tx_0905a") == ("recurring", "ready")
-    # The default (test) rule for datadog still applies: its account wins over Brex's.
-    coding = next(t for t in result["transactions"] if t["id"] == "tx_0905a")["inferred"]["coding"]
-    assert (coding["entry"]["ACCOUNT"], coding["from"]["ACCOUNT"]) == ("6120", "rule")
+def test_upload_file_has_every_posted_charge_and_nothing_else(tmp_path):
+    result = core.run(MONTH, SHEET)
+    rows = list(csv.DictReader(report.write(result, tmp_path)[0].open(encoding="utf-8")))
+    posted = [t for t in result["transactions"] if t["parsed"]["status"] == "posted"]
+    assert len(rows) == len(posted) == 46                         # 5 pending charges left out
+    assert sum(bool(r["Memo"]) for r in rows) == 34               # 30 matched, and 4 memos cardholders wrote in Brex
 
 
 # --- dropped columns never reach an output ----------------------------------
 
-# Values that only exist in columns the reader drops. None may appear anywhere
-# in what the Cog writes.
+# Values that only exist in columns the reader drops, including Brex's own
+# suggestions. None may appear anywhere in what the Cog writes.
 DROPPED = ["fake-spender.example", "receipts.fake-brex.example", "dashboard.fake-brex.example",
            "Fake Approver", "Fake Attendee", "Fake Team Budget", "Fake Card Policy",
-           "Liabilities:2100", "15:30:00"]
+           "Liabilities:2100", "15:30:00", "Expenses:6110 Software Subscriptions", "Recurring software & SaaS"]
 
 
 def test_dropped_columns_never_reach_an_output(tmp_path):
-    from auto_coder import report
-    result = run("baseline", "brex-transactions-2026-09.csv",
-                 ["brex-transactions-2026-07.csv", "brex-transactions-2026-08.csv"])
-    written = "".join(p.read_text() for p in report.write(result, tmp_path))
-    written += report.summary(result)
+    result = core.run(MONTH, SHEET)
+    written = "".join(p.read_text() for p in report.write(result, tmp_path)) + report.summary(result)
     leaked = [v for v in DROPPED if v in written]
     assert not leaked, f"dropped columns leaked into the output: {leaked}"
-    raw = (FIXTURES / "baseline" / "brex-transactions-2026-09.csv").read_text()
+    raw = MONTH.read_text()
     assert all(v in raw for v in DROPPED), "the fixture should contain every dropped value"
+
+
+# --- reading the spreadsheet ------------------------------------------------------
+
+def test_tabs_are_told_apart():
+    sl = SubscriptionList.read(SHEET / "subscription-list.xlsx")
+    assert [m["tab"] for m in sl.months] == ["Sept 26", "Aug 26", "Aug 25"]   # Lookup List, Notes skipped
+    assert {r["vendor"] for r in sl.yearly} == {"Vistaprint", "ExhibitGroup", "Adobe Stock", "JetBrains"}
+
+
+def test_last_month_is_found_by_its_dates_not_its_name():
+    sl = SubscriptionList.read(SHEET / "subscription-list.xlsx")
+    assert sl.for_month("2026-09").tab == "Aug 26"
+    # Coding October, "Sept 26" is last month, and its cards are under the owner's
+    # header and the names under Payment Method: each is found by its contents.
+    oct = sl.for_month("2026-10")
+    assert oct.tab == "Sept 26" and all(r["card"] and len(r["card"]) == 4 for r in oct.last_month)
+    assert all(r["owner"] and not r["owner"][0].isdigit() for r in oct.last_month)    # not blank
+    assert oct.last_month[0]["columns"]["card"] == \
+        "column F (headed 'Subscription/Account Owner (Person who uses it)')"
+    assert oct.last_month[0]["columns"]["owner"] == "column E (headed 'Payment Method')"
+
+
+def test_a_column_of_numbers_under_the_owners_header_isnt_read_as_names(tmp_path):
+    from auto_coder.subscription_list import _columns
+    rows = [{0: "Post Date", 1: "Vendor", 2: "Amount", 3: "Payment Method", 4: "Subscription/Account Owner"}]
+    rows += [{0: date(2026, 8, d), 1: "X", 2: 10.0, 3: 4417.0, 4: 1234.0} for d in range(1, 5)]
+    cols = _columns(rows, 0, ("date", "amount", "card", "memo"))
+    assert cols["card"] == 3 and "owner" not in cols       # "no owner column found", not blank
+
+
+def test_yearly_months_and_cards_in_any_form():
+    assert [as_month(v) for v in ("SEP", "September", "Sept 2026", 9.0, "March", "soon")] == [9, 9, 9, 9, 3, None]
+    assert [as_card(v) for v in (4417.0, "4417", "Brex card ending 4417", "Amex")] == ["4417"] * 3 + [None]
+
+
+def test_titles_totals_and_blank_rows_are_skipped():
+    sl = SubscriptionList.read(SHEET / "subscription-list.xlsx")
+    old = next(m for m in sl.months if m["tab"] == "Aug 25")
+    assert len(old["rows"]) == 6 and all(r["vendor"] != "Total" for r in old["rows"])
+    assert all(r["vendor"] != "Total" for r in sl.yearly)
+
+
+def test_a_file_that_isnt_xlsx_is_explained(tmp_path):
+    (tmp_path / "subscription-list.xlsx").write_text("Vendor,Amount\n")
+    with pytest.raises(context.ContextError, match="subscription-list.xlsx isn't an .xlsx file"):
+        context.load(tmp_path)
+
+
+# --- comparing people -------------------------------------------------------------
+
+@pytest.mark.parametrize("sheet, brex, matches", [
+    ("Jordan Lee", "jordan  lee", True),
+    ("Lee, Jordan", "Jordan Lee", True),
+    ("Jordan", "Jordan Lee", True),                     # first name only
+    ("jordan.lee@example.com", "Jordan Lee", True),     # an email
+    ("Casey Morgan", "Morgan Chen", False),
+    ("", "Jordan Lee", False),
+])
+def test_people_are_compared_as_words(sheet, brex, matches):
+    from auto_coder.match import same
+    assert same(sheet, brex) is matches
+
+
+def test_department_isnt_compared():
+    # Brex's Department is often inaccurate, per accounting: it plays no part in a match.
+    result = core.run(MONTH, SHEET)
+    aws = next(t for t in result["transactions"] if t["id"] == "tx_0901c")   # list: Research; Brex: Engineering
+    assert set(aws["inferred"]["match"]["checks"]) == {"date", "amount", "card", "cardholder"}
+    assert aws["inferred"]["match"]["status"] == "matched" and aws["inferred"]["match"]["mismatches"] == []
+
+
+# --- settings and the context folder ------------------------------------------
+
+def test_tolerances_can_be_changed(tmp_path):
+    shutil.copy(SHEET / "subscription-list.xlsx", tmp_path)
+    (tmp_path / "matching.yaml").write_text("amount_tolerance_percent: 25\n")
+    result = core.run(MONTH, tmp_path)
+    canva = next(t for t in result["transactions"] if t["id"] == "tx_0916b")    # +20%
+    assert canva["inferred"]["match"]["status"] == "matched"
+
+
+@pytest.mark.parametrize("make, message", [
+    (lambda d: (d / "matching.yaml").write_text("x: 1\n") and d / "matching.yaml", "takes a folder, not a file"),
+    (lambda d: d / "nope", "folder not found"),
+    (lambda d: (d / "notes.txt").write_text("x") and d, "has none of"),
+])
+def test_wrong_context_is_an_error(make, message, tmp_path):
+    with pytest.raises(context.ContextError, match=message):
+        context.load(make(tmp_path))
+
+
+@pytest.mark.parametrize("content, message", [
+    ("amount_tolerance_percent: [unclosed\n", "isn't valid YAML"),
+    ("- just\n- a list\n", "should be a set of `key: value` settings"),
+    ("date_tolerance_days: soon\n", "must be a number"),
+])
+def test_broken_settings_are_explained(tmp_path, content, message):
+    (tmp_path / "matching.yaml").write_text(content)
+    with pytest.raises(context.ContextError, match=message):
+        context.load(tmp_path)
+
+
+# --- the command line --------------------------------------------------------
+
+def test_the_command_line_writes_four_files(tmp_path, capsys):
+    from auto_coder import cli
+    cli.main(["code", str(MONTH), "--context", str(SHEET), "--out", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert "month tab 'Aug 26' (2026-08, 32 charges)" in out
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "brex-transactions-2026-09.recurring-review.csv", "brex-transactions-2026-09.recurring.json",
+        "brex-transactions-2026-09.subscriptions.csv", "brex-transactions-2026-09.upload.csv"]
 
 
 # --- the copies match sample-data/ -------------------------------------------
 
 @pytest.mark.skipif(not SAMPLE_DATA.exists(), reason="sample-data/ not alongside this Cog")
 @pytest.mark.parametrize("path", sorted(p.relative_to(FIXTURES) for p in FIXTURES.rglob("*")
-                                        if p.suffix in (".csv", ".yaml")), ids=str)
+                                        if p.suffix in (".csv", ".yaml", ".xlsx")), ids=str)
 def test_fixture_matches_sample_data(path):
     assert filecmp.cmp(FIXTURES / path, SAMPLE_DATA / path, shallow=False), \
         f"{path} differs from sample-data/{path}; change sample-data, then copy it here"
 
 
-# --- the command line --------------------------------------------------------
+# --- the date column ----------------------------------------------------------------
 
-@pytest.mark.parametrize("args", [
-    ["--history", "H7", "H8"],                  # one flag, several files
-    ["--history", "H7", "--history", "H8"],     # the flag repeated
+def test_dates_are_read_from_the_date_column_whatever_the_row_order():
+    # The August tab is in vendor order, not date order, with a second column of
+    # dates (Last confirmation, spread over the past year) and GitHub's date typed
+    # as text: every row still gets its own charge date from Post Date.
+    sl = SubscriptionList.read(SHEET / "subscription-list.xlsx")
+    aug = sl.for_month("2026-09")
+    rows = aug.last_month
+    assert [r["date"] for r in rows] != sorted(r["date"] for r in rows)       # not in date order
+    assert {r["columns"]["date"] for r in rows} == {"Post Date"}
+    assert all(r["date"].month == 8 for r in rows) and len(rows) == 32
+    assert next(r["date"] for r in rows if r["vendor"] == "GitHub") == date(2026, 8, 2)
+
+
+def test_the_charge_date_column_is_the_one_whose_dates_sit_in_one_month():
+    from auto_coder.subscription_list import _columns
+    # Column 0's dates are all in August (one typed as text); column 4's, when the
+    # subscription was last confirmed, are spread over the year and fill every row.
+    rows = [{1: "Vendor", 2: "Amount", 3: "Payment Method", 4: "Last confirmation"}]
+    rows += [{0: date(2026, 8, 30 - d) if d else "8/30/2026", 1: "X", 2: 10.0, 3: 4417.0,
+              4: date(2025, 1 + d, 3)} for d in range(6)]
+    assert _columns(rows, 0, ("date", "amount", "card", "memo"))["date"] == 0
+    # A headed date column wins a tie: Post Date over an unheaded column of the same month.
+    rows = [{0: "Renewal", 1: "Vendor", 2: "Post Date"}] + [{0: date(2026, 8, 1), 1: "X", 2: date(2026, 8, d)}
+                                                            for d in range(1, 5)]
+    assert _columns(rows, 0, ("date",))["date"] == 2
+
+
+def test_post_date_is_the_charge_date_when_it_holds_dates():
+    from auto_coder.subscription_list import _columns
+    # Post Date has two rows outside August; every Last confirmation date is the
+    # same day (one review sweep), so it sits in one month more tightly. Post Date wins.
+    rows = [{0: "Last confirmation", 1: "Vendor", 2: "Post Date"}]
+    rows += [{0: date(2026, 1, 15), 1: "X", 2: date(2026, 8, d) if d > 2 else date(2026, 7, 28 + d)}
+             for d in range(1, 7)]
+    assert _columns(rows, 0, ("date",))["date"] == 2
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("8/14/2026", date(2026, 8, 14)), ("08/14/26", date(2026, 8, 14)), ("2026-08-14", date(2026, 8, 14)),
+    ("Aug 14, 2026", date(2026, 8, 14)), ("14 Sept 2026", date(2026, 9, 14)), ("August 14 2026", date(2026, 8, 14)),
+    ("soon", None), ("4417", None),
 ])
-def test_every_history_file_given_is_used(args, tmp_path, capsys):
-    from auto_coder import cli
-    base = FIXTURES / "baseline"
-    files = {"H7": str(base / "brex-transactions-2026-07.csv"), "H8": str(base / "brex-transactions-2026-08.csv")}
-    cli.main(["code", str(base / "brex-transactions-2026-09.csv"), "--out", str(tmp_path)]
-             + [files.get(a, a) for a in args])
-    assert "history: 2 file(s), covering 2026-07, 2026-08" in capsys.readouterr().out
+def test_dates_typed_as_text_are_read(text, expected):
+    from auto_coder.subscription_list import as_date
+    assert as_date(text) == expected
 
 
-# --- a wrong --context fails instead of quietly using the defaults -----------
+def test_a_row_dated_outside_its_tabs_month_is_read_by_its_own_date(tmp_path):
+    from auto_coder import match
+    from auto_coder.subscription_list import SubscriptionList as SL
+    # The August tab holds a row dated July 30 (entered late) and one dated
+    # September 3 (this month's charge, on the wrong tab).
+    tab = [dict(kind="monthly", tab="Aug 26", row=i, vendor=v, key=v.lower(), date=d, month=None, amount=10.0,
+                card="4417", card_text="4417", owner="Jordan Lee", department="", memo="m", columns={})
+           for i, (v, d) in enumerate([("A", date(2026, 8, 5))] * 3 + [("B", date(2026, 7, 30)),
+                                                                        ("C", date(2026, 9, 3))], start=2)]
+    ref = SL([{"tab": "Aug 26", "rows": tab}], []).for_month("2026-09")
+    assert [r["vendor"] for r in ref.last_month] == ["A", "A", "A", "B"] and ref.dated_later == 1
+    july = next(r for r in ref.last_month if r["vendor"] == "B")
+    assert july["months_back"] == 2
+    assert match._months_later(july["date"], july["months_back"]) == date(2026, 9, 30)   # same day, this month
 
-@pytest.mark.parametrize("make, message", [
-    (lambda d: (d / "vendors.yaml").write_text("vendors: []\n") and d / "vendors.yaml", "takes a folder, not a file"),
-    (lambda d: d / "nope", "folder not found"),
-    (lambda d: (d / "notes.txt").write_text("x") and d, "has none of"),
+
+# --- a vendor with several subscriptions --------------------------------------------
+
+def _acme_row(n, d, amount):
+    return dict(kind="monthly", tab="Aug 26", row=n, vendor="Acme", key="acme", date=d, month=None, amount=amount,
+                card="4417", card_text="4417", owner="Jordan Lee", department="", memo=f"memo {n}", columns={},
+                months_back=1)
+
+
+def _acme_charge(tx_id, d, amount):
+    return {"id": tx_id, "parsed": {"merchant_name": "Acme", "status": "posted", "amount": amount, "posted_date": d,
+            "transaction_date": d, "card_last4": "4417", "cardholder": "Jordan Lee", "memo": None}, "inferred": {}}
+
+
+class _Ref:
+    tab, this_month = "Aug 26", 9
+
+    def __init__(self, rows):
+        self._rows = rows
+
+    def rows(self):
+        return self._rows
+
+
+SEP = lambda d: date(2026, 9, d)
+AUG = lambda d: date(2026, 8, d)
+
+
+@pytest.mark.parametrize("rows, charges, expected", [
+    # A price rise of about 12% on both: the first charge's amount is now nearer
+    # the second subscription's. Its date says which it is.
+    ([(2, AUG(5), 100.0), (3, AUG(20), 110.0)], [("sep5", SEP(5), 112.0), ("sep20", SEP(20), 125.0)],
+     {"sep5": 2, "sep20": 3}),
+    # Amounts the other way round from the dates: the dates win.
+    ([(2, AUG(1), 100.0), (3, AUG(15), 200.0)], [("s1", SEP(1), 205.0), ("s15", SEP(15), 95.0)],
+     {"s1": 2, "s15": 3}),
+    # Seats at the same price a day apart, all posted a day late: each its own row.
+    ([(2, AUG(3), 20.0), (3, AUG(4), 20.0), (4, AUG(5), 20.0)],
+     [("a", SEP(4), 20.0), ("b", SEP(5), 20.0), ("c", SEP(6), 20.0)], {"a": 2, "b": 3, "c": 4}),
+    ([(2, AUG(3), 20.0), (3, AUG(6), 20.0), (4, AUG(9), 20.0)],
+     [("c", SEP(9), 20.0), ("a", SEP(3), 20.0), ("b", SEP(6), 20.0)], {"a": 2, "b": 3, "c": 4}),
+    # Two accounts billed the same day: the amount tells them apart.
+    ([(2, AUG(2), 1702.55), (3, AUG(2), 405.13)], [("big", SEP(2), 1843.27), ("small", SEP(2), 412.90)],
+     {"big": 2, "small": 3}),
 ])
-def test_wrong_context_is_an_error(make, message, tmp_path):
-    from auto_coder import context
-    with pytest.raises(context.ContextError, match=message):
-        context.load(make(tmp_path))
+def test_a_vendors_subscriptions_each_get_the_charge_on_their_date(rows, charges, expected):
+    from auto_coder import match
+    txs = [_acme_charge(*c) for c in charges]
+    match.match(txs, _Ref([_acme_row(*r) for r in rows]), {"date_tolerance_days": 5, "amount_tolerance_percent": 10},
+                "2026-09")
+    assert {t["id"]: t["inferred"]["match"].get("row") for t in txs} == expected
 
 
-# --- the QuickBooks file ------------------------------------------------------
-
-def test_quickbooks_file_has_exactly_the_quickbooks_columns(tmp_path):
-    from auto_coder import report
-    result = run("baseline", "brex-transactions-2026-09.csv",
-                 ["brex-transactions-2026-07.csv", "brex-transactions-2026-08.csv"])
-    qb_path = report.write(result, tmp_path)[0]
-    rows = list(csv.reader(qb_path.open()))
-    assert rows[0] == ["DATE", "REF NO.", "TYPE", "PAYEE", "ACCOUNT", "MEMO", "CLASS", "DEPARTMENT", "CHARGE"]
-    assert len(rows) - 1 == result["run"]["counts"]["coding"]["ready"]
-    first = dict(zip(rows[0], rows[1]))
-    assert first["DATE"] == "09/01/2026" and first["TYPE"] == "Credit Card Expense"
-    assert first["REF NO."] == "4417"                    # the card's last 4 digits
-
-
-def test_ref_no_is_blank_without_a_card_number(tmp_path):
-    src = FIXTURES / "baseline" / "brex-transactions-2026-09.csv"
-    with src.open() as f, (tmp_path / src.name).open("w", newline="") as g:
-        reader = csv.DictReader(f)
-        writer = csv.DictWriter(g, fieldnames=reader.fieldnames)
-        writer.writeheader()
-        for row in reader:
-            if row["Id"] == "tx_0901a":
-                row["Last 4"] = ""
-            writer.writerow(row)
-    result = core.run(tmp_path / src.name, [FIXTURES / "baseline" / "brex-transactions-2026-08.csv"])
-    coding = next(t for t in result["transactions"] if t["id"] == "tx_0901a")["inferred"]["coding"]
-    assert coding["status"] == "ready" and coding["entry"]["REF NO."] == ""
-    assert "REF NO." in coding["blank"]
+def test_the_pairing_is_the_best_possible():
+    # Against every possible pairing, on random vendors with several subscriptions.
+    import itertools
+    import random
+    from auto_coder import match
+    settings = {"date_tolerance_days": 5, "amount_tolerance_percent": 10}
+    rng = random.Random(7)
+    for _ in range(300):
+        rows = [_acme_row(i + 2, AUG(rng.randint(1, 28)), rng.choice([20.0, 50.0, 55.0, 100.0]))
+                for i in range(rng.randint(1, 4))]
+        txs = [_acme_charge(f"t{j}", SEP(rng.randint(1, 28)), rng.choice([20.0, 22.0, 50.0, 56.0, 100.0, 115.0]))
+               for j in range(rng.randint(1, 4))]
+        pairs = [(t["id"], i, c) for t in txs for i, r in enumerate(rows)
+                 if (c := match.compare(t, r, settings))["valid"]]
+        weight = {(t, i): c["score"] * 1000 - match._closeness(c, settings) for t, i, c in pairs}
+        got = sum(weight[(t, i)] for t, i, _ in match._pair(pairs, settings)) if pairs else 0
+        best = 0
+        ids = [t["id"] for t in txs]
+        for perm in itertools.permutations(list(range(len(rows))) + [None] * len(ids), len(ids)):
+            best = max(best, sum(weight.get((t, i), 0) for t, i in zip(ids, perm) if i is not None))
+        assert abs(got - best) < 1e-6
 
 
-def test_with_no_context_every_subscription_still_gets_an_entry(tmp_path, monkeypatch):
-    # The Cog's own (empty) defaults: no vendor list, no rules. ACCOUNT comes from
-    # Brex; CLASS and DEPARTMENT are blank; nothing is held back for that.
-    monkeypatch.setattr(context, "DEFAULT_DIR", ROOT / "context")
-    result = run("baseline", "brex-transactions-2026-09.csv",
-                 ["brex-transactions-2026-07.csv", "brex-transactions-2026-08.csv"])
-    entries = [t["inferred"]["coding"] for t in result["transactions"]
-               if t["inferred"]["coding"]["status"] == "ready"]
-    assert len(entries) == 32
-    assert all(e["from"]["ACCOUNT"] == "export" and e["entry"]["ACCOUNT"] for e in entries)
-    assert result["run"]["counts"]["blank_fields"]["CLASS"] == 32
+def test_the_memo_column_is_read_however_its_memos_are_worded():
+    from auto_coder.subscription_list import _columns
+    # Headed "Memo to paste in QB", but the memos don't say "Paid by": still the memo.
+    rows = [{0: "Post Date", 1: "Vendor", 2: "Amount", 3: "Memo to paste in QB"}]
+    rows += [{0: date(2026, 8, d), 1: "X", 2: 10.0, 3: f"Figma - Design team - OT {2026}"} for d in range(1, 5)]
+    assert _columns(rows, 0, ("date", "amount", "card", "memo"))["memo"] == 3
+    # No memo header: found by "paid by", in any case.
+    rows[0][3] = "Notes"
+    for r in rows[1:]:
+        r[3] = "Figma paid by OT, Serving Design"
+    assert _columns(rows, 0, ("date", "amount", "card", "memo"))["memo"] == 3
 
 
-def test_quickbooks_settings_can_be_overridden(tmp_path):
-    (tmp_path / "quickbooks.yaml").write_text(
-        'type_charge: "CC Expense"\nref_field: transaction_id\nref_max_length: 6\ndate_format: "%Y-%m-%d"\n')
-    result = core.run(FIXTURES / "baseline" / "brex-transactions-2026-09.csv",
-                      [FIXTURES / "baseline" / "brex-transactions-2026-07.csv"], context_dir=tmp_path)
-    entry = next(t for t in result["transactions"] if t["id"] == "tx_0901a")["inferred"]["coding"]["entry"]
-    assert (entry["TYPE"], entry["REF NO."], entry["DATE"]) == ("CC Expense", "_0901a", "2026-09-01")
-
-
-# --- why each charge counts as a subscription ----------------------------------
-
-def why(result, tx_id):
-    return next(t for t in result["transactions"] if t["id"] == tx_id)["inferred"]["recurrence"]["why_subscription"]
-
-
-def test_every_reason_that_applies_is_listed(usage):
-    assert why(usage, "ub_09_datadog") == [
-        "on the vendor list as a subscription, usage billing",
-        "Brex category: Recurring software & SaaS",
-        "charged in each of the last 2 months (2026-07, 2026-08)",
-    ]
-
-
-def test_brex_only_subscription_says_so(usage):
-    # Not on the vendor list: the evidence is Brex's category and the history.
-    assert why(usage, "ub_09_retool") == [
-        "Brex category: Recurring software & SaaS",
-        "charged in each of the last 2 months (2026-07, 2026-08)",
-    ]
-
-
-def test_fixed_price_shows_amount_matches(usage):
-    assert "same amount (±10%) in 2 earlier months" not in why(usage, "ub_09_notion")   # +15%
-    result = run("baseline", "brex-transactions-2026-09.csv",
-                 ["brex-transactions-2026-07.csv", "brex-transactions-2026-08.csv"])
-    assert "on the known-recurring list" in why(result, "tx_0901d")             # Google Workspace
-    assert "same amount (±10%) in 2 earlier months" in why(result, "tx_0901d")
-
-
-def test_one_month_alone_still_gives_reasons():
-    assert why(run("usage-billing", "month-2026-09.csv"), "ub_09_retool") == [
-        "Brex category: Recurring software & SaaS"]
-
-
-def test_one_offs_have_no_subscription_reasons(usage, tmp_path):
-    from auto_coder import report
-    assert why(usage, "ub_09_contractor") == []
-    rows = {r["transaction_id"]: r for r in csv.DictReader(report.write(usage, tmp_path)[1].open())}
-    assert rows["ub_09_retool"]["reason"] == ("Brex category: Recurring software & SaaS; "
-                                              "charged in each of the last 2 months (2026-07, 2026-08)")
-
-
-# --- the subscription memo and the upload file --------------------------------
-
-def _upload(tmp_path, month, history=(), context_dir=None):
-    from auto_coder import report
-    month_path = FIXTURES / month
-    result = core.run(month_path, [FIXTURES / h for h in history], context_dir=context_dir)
-    path = report.write_upload(result, month_path, tmp_path / "upload.csv")
-    read = lambda p: list(csv.DictReader(p.open(encoding="utf-8-sig")))
-    return result, read(month_path), read(path), path
-
-
-def test_memo_follows_the_subscription_list_formula(tmp_path):
-    # =CONCATENATE(Statement Descriptor," Paid by ","OT",", Serving ",Department," ","OT")
-    _, _, rows, _ = _upload(tmp_path, "baseline/brex-transactions-2026-09.csv",
-                            ["baseline/brex-transactions-2026-08.csv"])
-    memo = {r["Id"]: r["Memo"] for r in rows}
-    assert memo["tx_0901a"] == "GITHUB.COM 4ZK8M Paid by OT, Serving Engineering OT"
-    assert memo["tx_0905b"] == "HUBSPOT INC Paid by OT, Serving Marketing OT"
-
-
-def test_upload_file_is_the_export_with_only_memos_added(tmp_path):
-    result, original, uploaded, _ = _upload(tmp_path, "baseline/brex-transactions-2026-09.csv",
-                                            ["baseline/brex-transactions-2026-07.csv",
-                                             "baseline/brex-transactions-2026-08.csv"])
-    assert [r["Id"] for r in uploaded] == [r["Id"] for r in original]
-    assert list(uploaded[0]) == list(original[0])                  # all 70 columns, same order
-    changed = {k for a, b in zip(uploaded, original) for k in a if a[k] != b[k]}
-    assert changed == {"Memo"}
-    memo = {r["Id"]: r["Memo"] for r in uploaded}
-    assert memo["tx_0918a"] == "New subscription"                  # existing memo kept
-    assert memo["tx_0910c"] == "" and memo["px_0928a"] == ""       # one-off; pending
-    assert sum(bool(r["Memo"]) for r in uploaded) - sum(bool(r["Memo"]) for r in original) == 31
-
-
-def test_upload_file_keeps_excel_style_encoding(tmp_path):
-    _, _, _, path = _upload(tmp_path, "malformed/excel-bom.csv")
-    raw = path.read_bytes()
-    assert raw.startswith(b"\xef\xbb\xbf") and b"\r\n" in raw
-
-
-def test_blank_department_leaves_no_double_space_and_is_noted(tmp_path):
-    src = FIXTURES / "baseline" / "brex-transactions-2026-09.csv"
-    with src.open(encoding="utf-8-sig") as f, (tmp_path / src.name).open("w", newline="") as g:
-        reader = csv.DictReader(f)
-        writer = csv.DictWriter(g, fieldnames=reader.fieldnames)
-        writer.writeheader()
-        for row in reader:
-            if row["Id"] == "tx_0901a":
-                row["Department"] = ""
-            writer.writerow(row)
-    result = core.run(tmp_path / src.name, [FIXTURES / "baseline" / "brex-transactions-2026-08.csv"])
-    coding = next(t for t in result["transactions"] if t["id"] == "tx_0901a")["inferred"]["coding"]
-    assert coding["entry"]["MEMO"] == "GITHUB.COM 4ZK8M Paid by OT, Serving OT"
-    assert "memo has no department" in coding["review"]
-
-
-def test_memo_template_can_be_changed(tmp_path):
-    (tmp_path / "quickbooks.yaml").write_text('subscription_memo: "{merchant_name} for {department}"\n')
-    result = core.run(FIXTURES / "baseline" / "brex-transactions-2026-09.csv",
-                      [FIXTURES / "baseline" / "brex-transactions-2026-08.csv"], context_dir=tmp_path)
-    coding = next(t for t in result["transactions"] if t["id"] == "tx_0901a")["inferred"]["coding"]
-    assert coding["entry"]["MEMO"] == "GitHub for Engineering"
-
-
-def test_unknown_memo_field_is_an_error(tmp_path):
-    (tmp_path / "quickbooks.yaml").write_text('subscription_memo: "{statement_descriptr} Paid by OT"\n')
-    with pytest.raises(context.ContextError, match="statement_descriptr"):
-        context.load(tmp_path)
-
-
-# --- consecutive months, duplicates, history order -----------------------------
-
-def test_gaps_between_charges_make_it_likely_not_recurring(long_history):
-    # Figma: March and June, then September. Two earlier months, but not the last two.
-    rec = next(t for t in long_history["transactions"] if t["id"] == "lh_09_figma")["inferred"]["recurrence"]
-    assert rec["label"] == "likely-recurring"
-    assert rec["reason"] == "charged in 2026-03, 2026-06, but not in each of the last 2 months"
-    assert "charged in 2 earlier months (2026-03, 2026-06), not in consecutive months" in rec["why_subscription"]
-    assert rec["evidence"]["consecutive_months"] == 0
-
-
-def test_six_months_in_a_row_counts_the_whole_run(long_history):
-    rec = next(t for t in long_history["transactions"] if t["id"] == "lh_09_github")["inferred"]["recurrence"]
-    assert rec["evidence"]["consecutive_months"] == 6
-    assert any(w.startswith("charged in each of the last 6 months") for w in rec["why_subscription"])
-
-
-def test_only_recently_charging_vendors_are_expected(long_history):
-    # Miro charged through August: expected. Loom stopped in May: not. Figma's gaps: not.
-    assert {"miro"} <= missing(long_history)
-    assert not {"loom", "figma"} & missing(long_history)
-
-
-def test_duplicate_is_entered_and_flagged():
-    result = run("double-charge", "month-2026-09.csv", ["history-2026-07.csv", "history-2026-08.csv"])
-    second = next(t for t in result["transactions"] if t["id"] == "dc_09_figma_b")["inferred"]
-    assert second["coding"]["status"] == "ready"                     # a flag never blocks
-    assert second["coding"]["review"] == "possible duplicate of dc_09_figma_a (same vendor and amount on 2026-09-02)"
-    first = next(t for t in result["transactions"] if t["id"] == "dc_09_figma_a")["inferred"]
-    assert first["coding"]["review"] is None
-
-
-def test_later_history_is_ignored_and_warned_about():
-    result = run("history-order", "month-2026-08.csv", ["history-2026-07.csv", "later-2026-09.csv"])
-    assert any("from the month being coded or later" in w and "later-2026-09.csv" in w
-               for w in result["run"]["warnings"])
-    assert result["run"]["counts"]["history_months"] == ["2026-07"]
-
-
-# --- the memo in the review CSV --------------------------------------------------
-
-def test_review_shows_each_charges_memo(tmp_path):
-    from auto_coder import report
-    result = run("baseline", "brex-transactions-2026-09.csv",
-                 ["brex-transactions-2026-07.csv", "brex-transactions-2026-08.csv"])
-    review_path = report.write(result, tmp_path)[1]
-    rows = {r["transaction_id"]: r for r in csv.DictReader(review_path.open())}
-    assert (rows["tx_0901a"]["memo"], rows["tx_0901a"]["memo_from"]) == (
-        "GITHUB.COM 4ZK8M Paid by OT, Serving Engineering OT", "template")
-    assert (rows["tx_0918a"]["memo"], rows["tx_0918a"]["memo_from"]) == ("New subscription", "export")
-    assert (rows["px_0928a"]["memo"], rows["px_0928a"]["memo_from"]) == ("", "")   # pending: no entry yet
+def test_a_memo_ending_in_a_year_isnt_taken_for_a_card():
+    from auto_coder.subscription_list import _columns
+    # No Payment Method header: the card column is found by its contents, and
+    # the memos ending in "2026" mustn't be it.
+    rows = [{0: "Post Date", 1: "Vendor", 2: "Amount", 3: "Card", 4: "Memo to paste in QB"}]
+    rows += [{0: date(2026, 8, d), 1: "X", 2: 10.0, 3: 4417.0, 4: "X Paid by OT, Serving Events OT Trade show 2026"}
+             for d in range(1, 5)]
+    cols = _columns(rows, 0, ("date", "amount", "card", "memo"))
+    assert (cols["card"], cols["memo"]) == (3, 4)

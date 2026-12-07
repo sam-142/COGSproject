@@ -1,15 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "output-schema.json",
-  "title": "Recurring subscription auto-coder result",
-  "description": "The normative contract for `pixi run code` output. Each transaction is in the shared shape, plus this Cog's inferred keys.",
+  "title": "recurring-subscription-auto-coder-cog output",
+  "description": "One run: every charge of the month, matched against the OT Vendor Subscription List, with its memo.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "run",
     "transactions",
     "expected_but_missing",
-    "unmatched_descriptors",
+    "no_merchant_name",
     "unparsed"
   ],
   "properties": {
@@ -23,9 +23,11 @@
         "mode",
         "binding",
         "inputs",
+        "month",
         "columns",
         "context",
-        "tolerance",
+        "settings",
+        "subscription_list",
         "counts",
         "abstention_rate",
         "warnings"
@@ -38,7 +40,7 @@
           "type": "string"
         },
         "transaction_shape": {
-          "const": "0.2.0"
+          "type": "string"
         },
         "at": {
           "type": "string",
@@ -51,49 +53,17 @@
           ]
         },
         "binding": {
-          "description": "null in strict mode. Otherwise endpoint, model requested, model echoed, and where the binding was resolved from.",
-          "oneOf": [
-            {
-              "type": "null"
-            },
-            {
-              "type": "object",
-              "required": [
-                "endpoint",
-                "model_requested",
-                "model_echoed",
-                "source"
-              ]
-            }
+          "description": "The model binding; null in strict mode.",
+          "type": [
+            "object",
+            "null"
           ]
         },
         "inputs": {
           "type": "object",
           "required": [
-            "month",
-            "history"
+            "month"
           ]
-        },
-        "context": {
-          "type": "object"
-        },
-        "tolerance": {
-          "type": "number"
-        },
-        "counts": {
-          "type": "object"
-        },
-        "abstention_rate": {
-          "type": [
-            "number",
-            "null"
-          ]
-        },
-        "warnings": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
         },
         "columns": {
           "description": "How much of each export was read. Column names and counts only.",
@@ -121,6 +91,54 @@
               }
             }
           }
+        },
+        "context": {
+          "description": "Each context file used: its version, status and whether it was a default or an override.",
+          "type": "object"
+        },
+        "settings": {
+          "type": "object",
+          "required": [
+            "amount_tolerance_percent",
+            "date_tolerance_days"
+          ]
+        },
+        "subscription_list": {
+          "description": "What was matched against: counts and the tab name, never rows. null when no list was supplied.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "last_month",
+            "last_month_tab",
+            "last_month_charges",
+            "yearly_subscriptions",
+            "yearly_due_this_month"
+          ]
+        },
+        "counts": {
+          "type": "object"
+        },
+        "abstention_rate": {
+          "description": "Share of memos written with a flag for a person to check.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "month": {
+          "description": "The month coded ('2026-09'): the one most charges are in. Charges dated after it are left for next month's run.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -136,60 +154,176 @@
               "inferred": {
                 "required": [
                   "vendor",
-                  "recurrence",
+                  "match",
                   "coding"
                 ],
                 "properties": {
-                  "recurrence": {
+                  "match": {
+                    "description": "The charge's row on the OT Vendor Subscription List, or why there's none.",
                     "type": "object",
                     "required": [
-                      "label",
-                      "reason",
+                      "status",
                       "source",
-                      "evidence",
-                      "billing",
-                      "amount_flag",
-                      "why_subscription"
+                      "outcome"
                     ],
                     "properties": {
-                      "label": {
+                      "status": {
                         "enum": [
-                          "recurring",
-                          "likely-recurring",
-                          "amount-changed",
-                          "new",
-                          "one-off"
+                          "matched",
+                          "matched-flagged",
+                          "unmatched"
                         ]
                       },
-                      "source": {
+                      "outcome": {
                         "enum": [
-                          "history",
-                          "context",
-                          "export"
+                          "matched",
+                          "matched-flagged",
+                          "possible-duplicate",
+                          "on-list-no-row-fits",
+                          "not-on-list",
+                          "no-merchant-name",
+                          "no-list",
+                          "next-month",
+                          "refund",
+                          "declined"
                         ]
-                      },
-                      "billing": {
-                        "enum": [
-                          "usage",
-                          "fixed"
-                        ]
-                      },
-                      "amount_flag": {
-                        "type": [
-                          "string",
-                          "null"
-                        ]
-                      },
-                      "why_subscription": {
-                        "type": "array",
-                        "items": {
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "status": {
+                          "const": "unmatched"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "reason"
+                      ],
+                      "properties": {
+                        "source": {
+                          "const": "none"
+                        },
+                        "closest": {
+                          "description": "The same vendor's nearest row, and how the charge compared with it: why it didn't match.",
+                          "type": "object",
+                          "required": [
+                            "kind",
+                            "tab",
+                            "row",
+                            "checks",
+                            "mismatches",
+                            "reference",
+                            "change_percent",
+                            "days_off"
+                          ],
+                          "properties": {
+                            "mismatches": {
+                              "description": "Each check that failed: the Brex column and the list's column, with both values.",
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "else": {
+                      "required": [
+                        "kind",
+                        "tab",
+                        "row",
+                        "memo",
+                        "checks",
+                        "mismatches",
+                        "reference",
+                        "change_percent",
+                        "flags",
+                        "days_off"
+                      ],
+                      "properties": {
+                        "source": {
+                          "const": "context"
+                        },
+                        "kind": {
+                          "enum": [
+                            "monthly",
+                            "yearly"
+                          ]
+                        },
+                        "tab": {
                           "type": "string"
+                        },
+                        "row": {
+                          "type": "integer"
+                        },
+                        "memo": {
+                          "type": "string"
+                        },
+                        "checks": {
+                          "type": "object",
+                          "required": [
+                            "date",
+                            "amount",
+                            "card",
+                            "cardholder"
+                          ],
+                          "properties": {
+                            "date": {
+                              "type": "boolean"
+                            },
+                            "amount": {
+                              "type": "boolean"
+                            },
+                            "card": {
+                              "type": "boolean"
+                            },
+                            "cardholder": {
+                              "type": "boolean"
+                            }
+                          },
+                          "additionalProperties": false
+                        },
+                        "mismatches": {
+                          "description": "Each check that failed: the Brex column and the list's column, with both values.",
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "reference": {
+                          "type": "object",
+                          "required": [
+                            "amount",
+                            "date",
+                            "month",
+                            "card"
+                          ]
+                        },
+                        "change_percent": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "flags": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "days_off": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
                         }
                       }
                     }
                   },
                   "coding": {
-                    "description": "The QuickBooks entry for a subscription charge, or why there isn't one.",
+                    "description": "The memo for the upload file, or why there's none.",
                     "type": "object",
                     "required": [
                       "status",
@@ -200,7 +334,8 @@
                         "enum": [
                           "ready",
                           "waiting-for-post",
-                          "not-included"
+                          "not-included",
+                          "next-month"
                         ]
                       }
                     },
@@ -213,100 +348,19 @@
                     },
                     "then": {
                       "required": [
-                        "entry",
-                        "from",
-                        "blank",
+                        "memo",
                         "review"
                       ],
                       "properties": {
                         "source": {
+                          "description": "context: copied from the list; export: already on the charge, kept.",
                           "enum": [
-                            "rule",
+                            "context",
                             "export"
                           ]
                         },
-                        "entry": {
-                          "type": "object",
-                          "additionalProperties": false,
-                          "required": [
-                            "DATE",
-                            "REF NO.",
-                            "TYPE",
-                            "PAYEE",
-                            "ACCOUNT",
-                            "MEMO",
-                            "CLASS",
-                            "DEPARTMENT",
-                            "CHARGE"
-                          ],
-                          "properties": {
-                            "DATE": {
-                              "type": "string"
-                            },
-                            "REF NO.": {
-                              "type": "string"
-                            },
-                            "TYPE": {
-                              "type": "string"
-                            },
-                            "PAYEE": {
-                              "type": "string"
-                            },
-                            "ACCOUNT": {
-                              "type": "string"
-                            },
-                            "MEMO": {
-                              "type": "string"
-                            },
-                            "CLASS": {
-                              "type": "string"
-                            },
-                            "DEPARTMENT": {
-                              "type": "string"
-                            },
-                            "CHARGE": {
-                              "type": "string"
-                            }
-                          }
-                        },
-                        "from": {
-                          "type": "object",
-                          "required": [
-                            "DATE",
-                            "REF NO.",
-                            "TYPE",
-                            "PAYEE",
-                            "ACCOUNT",
-                            "MEMO",
-                            "CLASS",
-                            "DEPARTMENT",
-                            "CHARGE"
-                          ],
-                          "additionalProperties": {
-                            "enum": [
-                              "rule",
-                              "export",
-                              "context",
-                              "template",
-                              "none"
-                            ]
-                          }
-                        },
-                        "blank": {
-                          "type": "array",
-                          "items": {
-                            "enum": [
-                              "DATE",
-                              "REF NO.",
-                              "TYPE",
-                              "PAYEE",
-                              "ACCOUNT",
-                              "MEMO",
-                              "CLASS",
-                              "DEPARTMENT",
-                              "CHARGE"
-                            ]
-                          }
+                        "memo": {
+                          "type": "string"
                         },
                         "review": {
                           "type": [
@@ -335,18 +389,37 @@
       }
     },
     "expected_but_missing": {
+      "description": "Flagged for review: rows on last month's tab, and yearly rows due this month, that no charge this month matched. month_end: a month-tab row charged at the very end of its month, whose next charge may have fallen into next month.",
       "type": "array",
       "items": {
         "type": "object",
         "required": [
           "vendor",
-          "known_recurring",
-          "months_seen",
-          "last_amount"
-        ]
+          "kind",
+          "tab",
+          "row",
+          "amount",
+          "card",
+          "owner",
+          "department",
+          "date",
+          "month",
+          "month_end",
+          "flag"
+        ],
+        "properties": {
+          "month_end": {
+            "type": "boolean"
+          },
+          "flag": {
+            "description": "Why it's flagged, for a person: cancelled, missed, billed differently or late, and whether the vendor had a charge that didn't fit.",
+            "type": "string"
+          }
+        }
       }
     },
-    "unmatched_descriptors": {
+    "no_merchant_name": {
+      "description": "Descriptors of charges with no Merchant Name.",
       "type": "array",
       "items": {
         "type": "string"

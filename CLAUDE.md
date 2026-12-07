@@ -8,18 +8,17 @@ Two Cogs for accounting work on OpenTeams' Brex card statements, built from scra
 `cogs/` and are independent of each other:
 
 ```
-recurring-subscription-auto-coder-cog   recurring charges, coded for QuickBooks
+recurring-subscription-auto-coder-cog   recurring charges, memos filled for QuickBooks
 chase-list-builder-cog                  gaps -> drafted outreach -> replies folded back
 ```
 
 **There is no shared parsing Cog.** A separate `transaction-parse-cog` was planned and scrapped: a
 whole Cog for two consumers was not worth the cost. Instead the shared part is **copied**:
 
-- `src/cog_transactions/` (reading the Brex export and trimming it to the 22 columns the Cogs use,
+- `src/cog_transactions/` (reading the Brex export and trimming it to the 17 columns the Cogs use,
   the shape's rules, vendor identification, merging exports and linking pending charges to posted
   ones);
 - `context/transaction.schema.json`;
-- `context/vendors.yaml`;
 - `evaluation/fixtures/injection/`.
 
 Test data lives in `sample-data/`, one folder per case; each Cog copies the folders it uses into
@@ -137,7 +136,7 @@ The spec's optional directories, and what each is for here:
 |---|---|
 | `skills/` | reusable task guidance the Cog invokes |
 | `frames/` | **Markdown only.** Org context written for the model to read: how charges behave, how accounting works, cardholder habits |
-| `context/` | everything the code reads directly: lookup data as YAML (vendor list, coding rules, chart of accounts, known recurring list, cards), settings (`quickbooks.yaml`, `chase-policy.yaml`, the message template), the output schema, the output example, and later the model instructions. **Lookup data is empty by default**: real files go in an override folder (`--context`) outside the repo, and invented ones are test data in `sample-data/context/` |
+| `context/` | everything the code reads directly: lookup data (cards as YAML; accounting's subscription list as .xlsx, from an override folder only), settings (`matching.yaml`, `chase-policy.yaml`, the message template), the output schema, the output example, and later the model instructions. **Lookup data is empty by default**: real files go in an override folder (`--context`) outside the repo, and invented ones are test data in `sample-data/context/` |
 | `references/` | supporting docs — PDF layout notes, issuer quirks |
 | `evaluation/` | fixtures, criteria, results |
 
@@ -244,24 +243,54 @@ Record the answers here as they land.
 - **Decided: target pixi only for now.** Collab (Apollo) compatibility is deferred until we know how
   it calls a Cog. Keep the logic out of the CLI so a Collab interface can be added later without
   rewriting anything.
-- **Decided: input is Brex's CSV export**, read in full (70 columns) and trimmed to 22 on reading.
+- **Decided: input is Brex's CSV export**, read in full (70 columns) and trimmed to 17 on reading.
+  **Brex's own suggestions are never read** (Brex Category and the Integration account, class,
+  department and vendor): accounting says they're often wrong.
   Dates are `MM/DD/YYYY`. `Payment Status` gives the status. There is no pending-to-posted link
   column, so links are always matches. The PDF library question is moot unless PDFs come back.
-- **Decided: the auto-coder's output is a QuickBooks file** in accounting's nine fields: DATE,
-  REF NO. (`Last 4`), TYPE, PAYEE, ACCOUNT (`Integration Debit Line Category Fully Qualified Name`),
-  MEMO, CLASS, DEPARTMENT, CHARGE. Blank fields never block an entry; only the transaction does
-  (pending, declined, not a subscription). Coding rules are optional overrides.
-- **Decided: the auto-coder's main output is the upload file**: the original Brex CSV with the
-  Memo filled on subscription rows, as accounting does today via the OT Vendor Subscription List.
-  The memo template is `{statement_descriptor} Paid by OT, Serving {department} OT` (Brex columns
-  23 and 20), in `quickbooks.yaml`. Existing memos are never overwritten. This file keeps all 70
-  columns, so it is the one output that is not trimmed. The chase-list builder will fill memos on
-  the other rows from replies.
-- **Decided: the chase-list builder runs on the auto-coder's updated statement.** A charge with a
-  memo isn't chased (presence only, never content); a pending charge from a vendor whose other rows
-  carry the subscription memo ("Paid by OT, Serving") is skipped; subscriptions the auto-coder
-  flagged for review stay with accounting and aren't chased. Both settings are in
-  `chase-policy.yaml`.
+- **Decided, then reversed: no nine-column QuickBooks file.** Accounting uploads the Brex export
+  itself, so the auto-coder writes only the memo. The nine-column file, coding rules, the chart
+  of accounts and their settings were removed. Don't bring them back without a reason from
+  accounting.
+- **Decided: the auto-coder matches charges to accounting's OT Vendor Subscription List, and
+  that's all it does.** Accounting's Google Sheet, downloaded as .xlsx each month, goes in the
+  override folder as `subscription-list.xlsx` (or the page's own box, which renames it). Each
+  charge is compared with last month's tab (found by its dates; if missing, the most recent tab from
+  up to 3 months before, with a warning) and the yearly tab ("Month
+  hitting the account"): the same vendor (Brex Merchant Name = the sheet's Vendor), then date,
+  amount, card and cardholder. A match needs the date or the amount (±5 days, ±10%,
+  in `matching.yaml`) and the card or the cardholder, so a one-off purchase
+  from a subscription vendor doesn't match. Only date or only amount: matched and flagged. A vendor's charges and rows are paired all at once (the best total fit, solved exactly, not greedily), and a fitting date counts for more than a fitting amount: the date is what tells a vendor's several subscriptions apart. The
+  memo is **copied** from the matched row's "Memo to paste in QB", never rebuilt. The history
+  logic (streaks, usage vs fixed, known-recurring), the vendor list and the memo template were
+  removed: don't bring them back without a reason from accounting. The review CSV names each
+  failed check's Brex and list columns with both values, and lists the rows nothing matched; a
+  row charged at the very end of last month and not this month is flagged
+  `not-charged-month-end` (it may bill early next month, e.g. every 30 days), per accounting.
+  **Department is not compared**: Brex's Department is often inaccurate, per accounting (it
+  still fills the upload file's Department column, as asked). The cardholder is compared as
+  words (all of one's words in the other); a column whose contents sit under another role's
+  header is swapped back (a real tab has cards under the owner's header). The rows aren't in date order, so each row's date is read from its own cell: the date column is the one headed Post Date (without that header, the one whose dates sit in one month, not a Last confirmation column), a date typed as text is read, and a row dated outside the tab's month is compared by its own day. Reading the sheet live
+  from Google was considered and deferred: OAuth can't run from the single file, and that file's
+  promise is no network.
+- **Decided: a month's charges are the ones dated in it.** Brex's export runs from the 1st to the
+  next 1st; the list's tabs from the 1st to the last day. Charges dated after the coded month (the
+  one most charges are in, by transaction date) are `next-month`: not matched, not uploaded, and
+  skipped by the chase-list with `--coded`. Next month's export holds them again.
+- **Decided: subscriptions from last month with no charge this month are flagged**, per
+  accounting: each row of last month's tab (and each yearly row due this month) that nothing
+  matched gets a `flag` saying why it may be missing, comes right after the charges that need a
+  look in the review (`not-charged`, or `not-charged-month-end`), heads the terminal summary, and
+  is a table on the page.
+- **Decided: the upload file is accounting's eight columns**: Transaction Date, Amount, Merchant,
+  Card Last 4, User, Memo, Department (Brex column 20), Receipt File Name (blank for now). One row
+  per posted charge; memos already on a charge are kept. (It used to be the whole 70-column Brex
+  export with memos filled in; accounting asked for this instead.)
+- **Decided: the chase-list builder reads the Brex export with the auto-coder's JSON**
+  (`--coded`), and skips what the auto-coder matched, flagged or not. A charge with a memo isn't
+  chased (presence only, never content). It drafts **one message per cardholder** (Brex's User),
+  numbered line and reply block per charge; "for now", per accounting, so `cards.yaml` channels
+  are recorded but not used to address messages.
 - **Decided: one web page for both Cogs, outside both Cogs** (`app/`, run with
   `pixi run --manifest-path app/pixi.toml ui`). It contains **no Cog logic and imports no Cog
   code**: it runs the auto-coder's `code` task and then the chase-list builder's `draft` task
@@ -269,9 +298,24 @@ Record the answers here as they land.
   into a Cog. Rules it must keep: listen on `127.0.0.1` only; load nothing from the internet (inline CSS and JS,
   strict Content-Security-Policy); require the per-session token on every run and download; keep
   uploads and results in a temporary folder deleted on every way of stopping (Ctrl+C, SIGTERM,
-  SIGHUP); show statement values as text, never HTML. Standard library only.
+  SIGHUP, and SIGBREAK when a Windows window closes), and delete an interrupted run's leftover
+  folder at the next start; show statement values as text, never HTML. Standard library only. The only context file
+  the page takes is the subscription list (the source of truth), laid over the launch `--context`
+  folder in the run's temporary folder and passed as `--context` to each Cog that has a file in
+  it; the other context files come from the folder only. The results: the downloads at the
+  top, then collapsible sections, charges to review first, then subscriptions not charged, Slack
+  messages and all transactions.
+- **Decided: the page also ships as one HTML file** (`tools/build_single_file.py` →
+  `dist/Card Reconciliation.html`, committed, built with no context). It embeds Pyodide, PyYAML, both Cogs' code and context, and the app's `server.py`
+  and page, and runs `App.run` unchanged in the browser; the only substitution is `run_cog`,
+  which calls each Cog's own CLI `main()` with the same arguments instead of `pixi run`. It is a
+  build output, never edited by hand, so the Cogs stay the only source of their logic. A strict CSP
+  blocks all network access. A copy built with `--context` contains real context, so the build
+  writes it to `private/` and refuses to write it into `dist/`. Rebuild `dist/` after changing a
+  Cog or the app, so the committed file doesn't fall behind.
 - **Decided: no invented data in the Cogs' defaults.** Lookup files in `context/` are empty; real
-  ones live in `private/context/` and are passed with `--context`.
+  ones live in `private/context/` and are passed with `--context`. The invented subscription list
+  is built by `sample-data/subscription-list/make_subscription_list.py`.
 - **Open: reply format and where answers go** (a `provided` object in the transaction shape is the
   suggestion) — needed before the chase-list builder reads replies.
 - `license` for both — pick once.

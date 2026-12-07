@@ -1,282 +1,332 @@
 {
   "run": {
     "cog": "recurring-subscription-auto-coder-cog",
-    "version": "0.0.1",
-    "transaction_shape": "0.2.0",
-    "at": "2026-10-21T12:00:00+00:00",
+    "version": "0.1.0",
+    "transaction_shape": "0.3.0",
+    "at": "2026-11-17T12:00:00+00:00",
     "mode": "strict",
     "binding": null,
     "inputs": {
       "month": {
-        "file": "brex-transactions-2026-09.csv",
+        "file": "export.csv",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
-      },
-      "history": [
-        {
-          "file": "brex-transactions-2026-07.csv",
-          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
-        },
-        {
-          "file": "brex-transactions-2026-08.csv",
-          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
-        }
-      ]
+      }
     },
+    "month": "2026-09",
     "columns": [
       {
-        "file": "brex-transactions-2026-09.csv",
-        "read": 22,
-        "ignored": 48,
-        "optional_missing": []
-      },
-      {
-        "file": "brex-transactions-2026-07.csv",
-        "read": 22,
-        "ignored": 48,
-        "optional_missing": []
-      },
-      {
-        "file": "brex-transactions-2026-08.csv",
-        "read": 22,
-        "ignored": 48,
+        "file": "export.csv",
+        "read": 17,
+        "ignored": 53,
         "optional_missing": []
       }
     ],
     "context": {
-      "vendors": {
-        "version": "0.0.1",
-        "status": "synthetic",
-        "from": "override"
-      },
-      "known-recurring": {
-        "version": "0.0.1",
-        "status": "synthetic",
-        "from": "override"
-      },
-      "coding-rules": {
-        "version": "0.0.1",
-        "status": "synthetic",
-        "from": "override"
-      },
-      "chart-of-accounts": {
-        "version": "0.0.1",
-        "status": "synthetic",
-        "from": "override"
-      },
-      "quickbooks": {
+      "matching": {
         "version": "1",
         "status": "settings",
         "from": "default"
+      },
+      "subscription-list": {
+        "version": "128030307ff7",
+        "status": "real",
+        "from": "override"
       }
     },
-    "tolerance": 0.1,
+    "settings": {
+      "amount_tolerance_percent": 10,
+      "date_tolerance_days": 5
+    },
+    "subscription_list": {
+      "last_month": "2026-08",
+      "last_month_tab": "Aug 26",
+      "last_month_charges": 32,
+      "months_back": 1,
+      "yearly_subscriptions": 4,
+      "yearly_due_this_month": 2,
+      "month_tabs": [
+        {
+          "tab": "Sept 26",
+          "month": "2026-09",
+          "charges": 32
+        },
+        {
+          "tab": "Aug 26",
+          "month": "2026-08",
+          "charges": 32
+        },
+        {
+          "tab": "Aug 25",
+          "month": "2025-08",
+          "charges": 6
+        }
+      ]
+    },
     "counts": {
-      "transactions": 51,
-      "history_transactions": 67,
-      "history_months": [
-        "2026-07",
-        "2026-08"
-      ],
+      "transactions": 53,
       "unparsed_rows": 0,
-      "unmatched_descriptors": 0,
-      "vendor_sources": {
-        "context": 46,
-        "export": 5
+      "no_merchant_name": 0,
+      "match": {
+        "matched": 27,
+        "matched-flagged": 3,
+        "unmatched": 23
       },
-      "amount_flags": 0,
-      "labels": {
-        "amount-changed": 1,
-        "likely-recurring": 1,
-        "new": 1,
-        "one-off": 18,
-        "recurring": 30
+      "matched_on": {
+        "monthly": 28,
+        "yearly": 2
       },
       "coding": {
-        "not-included": 18,
-        "ready": 32,
-        "waiting-for-post": 1
+        "next-month": 2,
+        "not-included": 21,
+        "ready": 30
       },
-      "blank_fields": {
-        "CLASS": 3,
-        "DEPARTMENT": 3
-      }
+      "memos_flagged": 3,
+      "expected_but_missing": 5
     },
-    "abstention_rate": 0.094,
-    "warnings": [
-      "synthetic (invented) context files in use: vendors, known-recurring, coding-rules, chart-of-accounts"
-    ]
+    "abstention_rate": 0.1,
+    "warnings": []
   },
   "transactions": [
     {
-      "id": "tx_0905a",
+      "id": "tx_0901a",
       "source": {
-        "file": "brex-transactions-2026-09.csv",
-        "row": 13
+        "file": "export.csv",
+        "row": 2
       },
       "parsed": {
-        "transaction_id": "tx_0905a",
+        "transaction_id": "tx_0901a",
         "status": "posted",
-        "transaction_date": "2026-09-05",
-        "posted_date": "2026-09-08",
+        "transaction_date": "2026-09-01",
+        "posted_date": "2026-09-02",
         "card_last4": "4417",
         "cardholder": "Jordan Lee",
-        "merchant_name": "Datadog",
-        "merchant_descriptor": "DATADOG INC",
-        "amount": 611.42,
+        "merchant_name": "GitHub",
+        "merchant_descriptor": "GITHUB.COM 4ZK8M",
+        "amount": 252.0,
         "currency": "USD",
-        "original_amount": 611.42,
+        "original_amount": 252.0,
         "original_currency": "USD",
         "type": "Card",
-        "reference_id": "ref_tx_0905a",
-        "brex_category": "Recurring software & SaaS",
+        "reference_id": "ref_tx_0901a",
         "memo": null,
-        "receipt_attached": false,
-        "spender_department": "Engineering",
-        "brex_account": "Expenses:6110 Software Subscriptions",
-        "brex_class": null,
-        "brex_department": null,
-        "brex_vendor": null
+        "receipt_attached": true,
+        "spender_department": "Engineering"
       },
       "inferred": {
         "vendor": {
-          "id": "datadog",
-          "category": "subscription",
-          "billing": "usage",
-          "source": "context",
-          "pattern": "^DATADOG"
+          "id": "github",
+          "source": "export"
         },
-        "recurrence": {
-          "label": "recurring",
-          "reason": "usage-billed; charged in each of the last 2 months",
-          "source": "history",
-          "billing": "usage",
-          "amount_flag": null,
-          "duplicate_of": null,
-          "why_subscription": [
-            "on the vendor list as a subscription, usage billing",
-            "Brex category: Recurring software & SaaS",
-            "charged in each of the last 2 months (2026-07, 2026-08)"
-          ],
-          "evidence": {
-            "known_recurring": false,
-            "months_seen": [
-              "2026-07",
-              "2026-08"
-            ],
-            "consecutive_months": 2,
-            "duplicate": null,
-            "months_matching_amount": [
-              "2026-07",
-              "2026-08"
-            ],
-            "earlier_amounts": [
-              575.0,
-              590.1
-            ],
-            "vs_last_charge": {
-              "last_amount": 590.1,
-              "month": "2026-08",
-              "change_percent": 3.6
-            }
-          }
+        "match": {
+          "source": "context",
+          "status": "matched",
+          "outcome": "matched",
+          "kind": "monthly",
+          "tab": "Aug 26",
+          "row": 16,
+          "memo": "GitHub Paid by OT, Serving Engineering OT",
+          "checks": {
+            "date": true,
+            "amount": true,
+            "card": true,
+            "cardholder": true
+          },
+          "mismatches": [],
+          "reference": {
+            "amount": 252.0,
+            "date": "2026-08-02",
+            "month": null,
+            "card": "4417"
+          },
+          "change_percent": 0.0,
+          "days_off": 0,
+          "flags": []
         },
         "coding": {
           "status": "ready",
-          "source": "rule",
-          "entry": {
-            "DATE": "09/05/2026",
-            "REF NO.": "4417",
-            "TYPE": "Credit Card Expense",
-            "PAYEE": "Datadog",
-            "ACCOUNT": "6120",
-            "MEMO": "DATADOG INC Paid by OT, Serving Engineering OT",
-            "CLASS": "Engineering",
-            "DEPARTMENT": "Engineering",
-            "CHARGE": "611.42"
-          },
-          "from": {
-            "DATE": "export",
-            "REF NO.": "export",
-            "TYPE": "context",
-            "PAYEE": "export",
-            "ACCOUNT": "rule",
-            "MEMO": "template",
-            "CLASS": "rule",
-            "DEPARTMENT": "rule",
-            "CHARGE": "export"
-          },
-          "blank": [],
+          "source": "context",
+          "memo": "GitHub Paid by OT, Serving Engineering OT",
           "review": null
         }
       }
     },
     {
-      "id": "tx_0910c",
+      "id": "tx_0916b",
       "source": {
-        "file": "brex-transactions-2026-09.csv",
-        "row": 33
+        "file": "export.csv",
+        "row": 30
       },
       "parsed": {
-        "transaction_id": "tx_0910c",
+        "transaction_id": "tx_0916b",
         "status": "posted",
-        "transaction_date": "2026-09-10",
-        "posted_date": "2026-09-11",
-        "card_last4": "1290",
-        "cardholder": "Alex Rivera",
-        "merchant_name": "Delta Air Lines",
-        "merchant_descriptor": "DELTA AIR 0062384719263",
-        "amount": 684.4,
+        "transaction_date": "2026-09-16",
+        "posted_date": "2026-09-17",
+        "card_last4": "5561",
+        "cardholder": "Priya Nair",
+        "merchant_name": "Canva",
+        "merchant_descriptor": "CANVA* I04512-98213",
+        "amount": 119.99,
         "currency": "USD",
-        "original_amount": 684.4,
+        "original_amount": 119.99,
         "original_currency": "USD",
         "type": "Card",
-        "reference_id": "ref_tx_0910c",
-        "brex_category": "Airfare",
+        "reference_id": "ref_tx_0916b",
         "memo": null,
         "receipt_attached": false,
-        "spender_department": "Executive",
-        "brex_account": "Expenses:6400 Travel",
-        "brex_class": null,
-        "brex_department": null,
-        "brex_vendor": null
+        "spender_department": "Marketing"
       },
       "inferred": {
         "vendor": {
-          "id": "delta",
-          "category": "travel",
-          "billing": null,
-          "source": "context",
-          "pattern": "^DELTA AIR"
+          "id": "canva",
+          "source": "export"
         },
-        "recurrence": {
-          "label": "one-off",
-          "reason": "travel vendor",
-          "source": "history",
-          "billing": "usage",
-          "amount_flag": null,
-          "duplicate_of": null,
-          "why_subscription": [],
-          "evidence": {
-            "known_recurring": false,
-            "months_seen": [],
-            "consecutive_months": 0,
-            "duplicate": null,
-            "months_matching_amount": [],
-            "earlier_amounts": [],
-            "vs_last_charge": null
-          }
+        "match": {
+          "source": "context",
+          "status": "matched-flagged",
+          "outcome": "matched-flagged",
+          "kind": "monthly",
+          "tab": "Aug 26",
+          "row": 9,
+          "memo": "Canva Paid by OT, Serving Marketing OT Brand refresh",
+          "checks": {
+            "date": true,
+            "amount": false,
+            "card": true,
+            "cardholder": true
+          },
+          "mismatches": [
+            "amount: Brex Amount 119.99 vs list 'Monthly Amount' 99.99 (+20%, 10% allowed)"
+          ],
+          "reference": {
+            "amount": 99.99,
+            "date": "2026-08-17",
+            "month": null,
+            "card": "5561"
+          },
+          "change_percent": 20.0,
+          "days_off": 0,
+          "flags": [
+            "amount up 20% on last month's 99.99"
+          ]
+        },
+        "coding": {
+          "status": "ready",
+          "source": "context",
+          "memo": "Canva Paid by OT, Serving Marketing OT Brand refresh",
+          "review": "amount up 20% on last month's 99.99"
+        }
+      }
+    },
+    {
+      "id": "tx_0917a",
+      "source": {
+        "file": "export.csv",
+        "row": 31
+      },
+      "parsed": {
+        "transaction_id": "tx_0917a",
+        "status": "posted",
+        "transaction_date": "2026-09-17",
+        "posted_date": "2026-09-18",
+        "card_last4": "4417",
+        "cardholder": "Jordan Lee",
+        "merchant_name": "Render",
+        "merchant_descriptor": "RENDER.COM",
+        "amount": 85.0,
+        "currency": "USD",
+        "original_amount": 85.0,
+        "original_currency": "USD",
+        "type": "Card",
+        "reference_id": "ref_tx_0917a",
+        "memo": null,
+        "receipt_attached": false,
+        "spender_department": "Engineering"
+      },
+      "inferred": {
+        "vendor": {
+          "id": "render",
+          "source": "export"
+        },
+        "match": {
+          "source": "none",
+          "status": "unmatched",
+          "outcome": "not-on-list",
+          "reason": "not on the Aug 26 tab or the yearly tab"
         },
         "coding": {
           "status": "not-included",
           "source": "none",
-          "reason": "not a subscription: travel vendor"
+          "reason": "not on the Aug 26 tab or the yearly tab"
+        }
+      }
+    },
+    {
+      "id": "tx_0915c",
+      "source": {
+        "file": "export.csv",
+        "row": 40
+      },
+      "parsed": {
+        "transaction_id": "tx_0915c",
+        "status": "posted",
+        "transaction_date": "2026-09-15",
+        "posted_date": "2026-09-16",
+        "card_last4": "5561",
+        "cardholder": "Priya Nair",
+        "merchant_name": "Vistaprint",
+        "merchant_descriptor": "VISTAPRINT",
+        "amount": 214.58,
+        "currency": "USD",
+        "original_amount": 214.58,
+        "original_currency": "USD",
+        "type": "Card",
+        "reference_id": "ref_tx_0915c",
+        "memo": null,
+        "receipt_attached": false,
+        "spender_department": "Marketing"
+      },
+      "inferred": {
+        "vendor": {
+          "id": "vistaprint",
+          "source": "export"
+        },
+        "match": {
+          "source": "context",
+          "status": "matched",
+          "outcome": "matched",
+          "kind": "yearly",
+          "tab": "Annual Subs",
+          "row": 3,
+          "memo": "Vistaprint Paid by OT, Serving Marketing OT Business cards",
+          "checks": {
+            "date": true,
+            "amount": true,
+            "card": true,
+            "cardholder": true
+          },
+          "mismatches": [],
+          "reference": {
+            "amount": 214.58,
+            "date": null,
+            "month": 9,
+            "card": "5561"
+          },
+          "change_percent": 0.0,
+          "days_off": null,
+          "flags": []
+        },
+        "coding": {
+          "status": "ready",
+          "source": "context",
+          "memo": "Vistaprint Paid by OT, Serving Marketing OT Business cards",
+          "review": null
         }
       }
     },
     {
       "id": "tx_0924a",
       "source": {
-        "file": "brex-transactions-2026-09.csv",
+        "file": "export.csv",
         "row": 45
       },
       "parsed": {
@@ -294,176 +344,125 @@
         "original_currency": "USD",
         "type": "Card",
         "reference_id": "ref_tx_0924a",
-        "brex_category": "Recurring software & SaaS",
         "memo": null,
         "receipt_attached": false,
-        "spender_department": "Executive",
-        "brex_account": "Expenses:6110 Software Subscriptions",
-        "brex_class": null,
-        "brex_department": null,
-        "brex_vendor": null
+        "spender_department": "Executive"
       },
       "inferred": {
         "vendor": {
           "id": "slack",
-          "category": "subscription",
-          "billing": "fixed",
-          "source": "context",
-          "pattern": "^SLACK "
+          "source": "export"
         },
-        "recurrence": {
-          "label": "amount-changed",
-          "reason": "fixed price; amount down 86.7% on last charge (1068.75)",
-          "source": "history",
-          "billing": "fixed",
-          "amount_flag": null,
-          "duplicate_of": null,
-          "why_subscription": [
-            "on the vendor list as a subscription, fixed billing",
-            "Brex category: Recurring software & SaaS",
-            "on the known-recurring list",
-            "charged in each of the last 2 months (2026-07, 2026-08)"
-          ],
-          "evidence": {
-            "known_recurring": true,
-            "months_seen": [
-              "2026-07",
-              "2026-08"
+        "match": {
+          "source": "none",
+          "status": "unmatched",
+          "outcome": "on-list-no-row-fits",
+          "reason": "on the list, but neither its date nor its amount matches: likely a one-off purchase",
+          "closest": {
+            "kind": "monthly",
+            "tab": "Aug 26",
+            "row": 28,
+            "checks": {
+              "date": false,
+              "amount": false,
+              "card": true,
+              "cardholder": true
+            },
+            "mismatches": [
+              "date: Brex Posted Date 2026-09-25 vs 2026-09-03 expected from list 'Post Date' 2026-08-03 (22 days off, 5 allowed)",
+              "amount: Brex Amount 142.50 vs list 'Monthly Amount' 1068.75 (-86.7%, 10% allowed)"
             ],
-            "consecutive_months": 2,
-            "duplicate": null,
-            "months_matching_amount": [],
-            "earlier_amounts": [
-              1068.75
-            ],
-            "vs_last_charge": {
-              "last_amount": 1068.75,
-              "month": "2026-08",
-              "change_percent": -86.7
-            }
+            "reference": {
+              "amount": 1068.75,
+              "date": "2026-08-03",
+              "month": null,
+              "card": "1290"
+            },
+            "change_percent": -86.7,
+            "days_off": 22
           }
         },
         "coding": {
-          "status": "ready",
-          "source": "rule",
-          "entry": {
-            "DATE": "09/24/2026",
-            "REF NO.": "1290",
-            "TYPE": "Credit Card Expense",
-            "PAYEE": "Slack",
-            "ACCOUNT": "6110",
-            "MEMO": "SLACK T03AB9XYZ Paid by OT, Serving Executive OT",
-            "CLASS": "G&A",
-            "DEPARTMENT": "Operations",
-            "CHARGE": "142.50"
-          },
-          "from": {
-            "DATE": "export",
-            "REF NO.": "export",
-            "TYPE": "context",
-            "PAYEE": "export",
-            "ACCOUNT": "rule",
-            "MEMO": "template",
-            "CLASS": "rule",
-            "DEPARTMENT": "rule",
-            "CHARGE": "export"
-          },
-          "blank": [],
-          "review": "amount-changed: fixed price; amount down 86.7% on last charge (1068.75)"
+          "status": "not-included",
+          "source": "none",
+          "reason": "on the list, but neither its date nor its amount matches: likely a one-off purchase"
         }
       }
     },
     {
-      "id": "px_0928a",
+      "id": "tx_1001a",
       "source": {
-        "file": "brex-transactions-2026-09.csv",
-        "row": 48
+        "file": "export.csv",
+        "row": 53
       },
       "parsed": {
-        "transaction_id": "px_0928a",
-        "status": "pending",
-        "transaction_date": "2026-09-28",
-        "posted_date": null,
+        "transaction_id": "tx_1001a",
+        "status": "posted",
+        "transaction_date": "2026-10-01",
+        "posted_date": "2026-10-02",
         "card_last4": "4417",
         "cardholder": "Jordan Lee",
-        "merchant_name": "Amazon Web Services",
-        "merchant_descriptor": "AMAZON WEB SERVICES",
-        "amount": 1500.0,
+        "merchant_name": "GitHub",
+        "merchant_descriptor": "GITHUB.COM 4ZK8M",
+        "amount": 252.0,
         "currency": "USD",
-        "original_amount": 1500.0,
+        "original_amount": 252.0,
         "original_currency": "USD",
         "type": "Card",
-        "reference_id": "ref_px_0928a",
-        "brex_category": "Recurring software & SaaS",
+        "reference_id": "ref_tx_1001a",
         "memo": null,
-        "receipt_attached": false,
-        "spender_department": "Engineering",
-        "brex_account": "Expenses:6120 Cloud Hosting",
-        "brex_class": null,
-        "brex_department": null,
-        "brex_vendor": null
+        "receipt_attached": true,
+        "spender_department": "Engineering"
       },
       "inferred": {
         "vendor": {
-          "id": "aws",
-          "category": "subscription",
-          "billing": "usage",
-          "source": "context",
-          "pattern": "AMAZON WEB SERVICES"
+          "id": "github",
+          "source": "export"
         },
-        "recurrence": {
-          "label": "recurring",
-          "reason": "established vendor; pending, so amount not compared yet",
-          "source": "history",
-          "billing": "usage",
-          "amount_flag": null,
-          "duplicate_of": null,
-          "why_subscription": [
-            "on the vendor list as a subscription, usage billing",
-            "Brex category: Recurring software & SaaS",
-            "charged in each of the last 2 months (2026-07, 2026-08)"
-          ],
-          "evidence": {
-            "known_recurring": false,
-            "months_seen": [
-              "2026-07",
-              "2026-08"
-            ],
-            "consecutive_months": 2,
-            "duplicate": null,
-            "months_matching_amount": [],
-            "earlier_amounts": [
-              398.42,
-              405.13,
-              1702.55,
-              1781.1
-            ],
-            "vs_last_charge": {
-              "last_amount": 1702.55,
-              "month": "2026-08",
-              "change_percent": -11.9
-            }
-          }
+        "match": {
+          "source": "none",
+          "status": "unmatched",
+          "outcome": "next-month",
+          "reason": "dated 2026-10-01, after 2026-09: Brex's export runs to the 1st of the next month, so next month's run codes it"
         },
         "coding": {
-          "status": "waiting-for-post",
+          "status": "next-month",
           "source": "none",
-          "reason": "pending: the amount can still change"
+          "reason": "dated 2026-10-01, after 2026-09: Brex's export runs to the 1st of the next month, so next month's run codes it"
         }
       }
     }
   ],
   "expected_but_missing": [
     {
-      "vendor": "loom",
-      "known_recurring": false,
-      "months_seen": [
-        "2026-07",
-        "2026-08"
-      ],
-      "last_amount": 75.0
+      "vendor": "Miro",
+      "kind": "monthly",
+      "tab": "Aug 26",
+      "row": 23,
+      "amount": 32.0,
+      "card": "9999",
+      "owner": "Casey Morgan",
+      "department": "Finance",
+      "date": "2026-08-15",
+      "month": null,
+      "month_end": false,
+      "flag": "charged 2026-08-15 on Aug 26 row 23 (card 9999, Casey Morgan), but no charge this month matches it: cancelled, missed, or billed differently?; a Miro charge this month didn't fit this row (see its mismatches in the review)"
+    },
+    {
+      "vendor": "Typeform",
+      "kind": "monthly",
+      "tab": "Aug 26",
+      "row": 30,
+      "amount": 50.0,
+      "card": "4417",
+      "owner": "Jordan Lee",
+      "department": "Operations",
+      "date": "2026-08-29",
+      "month": null,
+      "month_end": true,
+      "flag": "charged 2026-08-29 on Aug 26 row 30 (card 4417, Jordan Lee), at the very end of its month, and no charge this month matches it: it may bill early next month (e.g. every 30 days). Check next month's statement before treating it as cancelled"
     }
   ],
-  "unmatched_descriptors": [],
+  "no_merchant_name": [],
   "unparsed": []
 }

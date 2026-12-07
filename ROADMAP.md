@@ -13,14 +13,33 @@ layout.
 | | Recurring subscription auto-coder | Chase-list builder |
 |---|---|---|
 | Runs end to end | yes | yes |
-| Reads the real Brex export | yes: 22 of 70 columns | yes: same shared reader |
-| Main output | QuickBooks file in accounting's nine fields, plus a review CSV | drafts for review, chase list, chase log |
+| Reads the real Brex export | yes: 17 of 70 columns, none of Brex's suggestions | yes: same shared reader |
+| Main output | the QuickBooks upload file (8 columns, memos from the subscription list), plus a review CSV | one message per person, chase list, chase log |
 | `COG.md` + manifest | yes | yes |
-| Tests | 111 passing | 85 passing |
+| Tests | 59 passing | 88 passing |
 | Web page (`app/`, outside both Cogs) | runs this Cog, then the chase-list builder | shows its Slack drafts |
-| Context files | **empty defaults**; real ones via `--context` | **empty defaults** (vendors, cards); placeholder policy |
+| Context files | the OT Vendor Subscription List (.xlsx) via `--context`; tolerances in `matching.yaml` | **empty default** cards; placeholder policy |
 | Evaluation | not built | not built |
 | Model step | not built, deliberately last | not built, deliberately last |
+
+## Accounting's review (2026-11-16): what changed
+
+Accounting saw the product and asked for five changes, all made:
+
+- [x] **Match charges to the OT Vendor Subscription List** instead of working out recurrence:
+  last month's tab and the yearly tab; same vendor, then date (±5 days), amount (±10%), card,
+  cardholder, department. Date or amount plus one of the others is a match; only one of date and
+  amount is a flagged match. The history logic, the known-recurring list and the memo template
+  are gone (Phase 2's recurrence items below describe what was replaced).
+- [x] **The memo is last month's "Memo to paste in QB"**, copied, not rebuilt.
+- [x] **The upload file is their eight columns**: Transaction Date, Amount, Merchant, Card Last 4,
+  User, Memo, Department, Receipt File Name (blank for now).
+- [x] **No `vendors.yaml`**, and **Brex's suggested category and coding aren't read** (22 → 17
+  columns), in both Cogs.
+- [x] **One chase message per person**, covering all their charges.
+- [ ] **Measure it on a real month:** `tools/compare_subscription_list.py` on October (September's
+  tab as last month).
+- [ ] **Receipt File Name:** where it comes from, when accounting knows.
 
 ## Next up, in order
 
@@ -40,17 +59,14 @@ layout.
 - [x] Decided: every Cog is a pixi package, and pixi tasks are its interfaces.
 - [x] Decided: target pixi only for now; Collab (Apollo) deferred.
 - [x] A real Brex CSV export received, profiled with `tools/profile_export.py`, and used.
-- [x] QuickBooks fields known: DATE, REF NO., TYPE, PAYEE, ACCOUNT, MEMO, CLASS, DEPARTMENT, CHARGE.
+- [x] How accounting uploads: the Brex export itself, with a memo on each subscription charge.
 - [ ] **Still to ask accounting:**
   - **more months** of exports (3–6; 12 catches annual subscriptions);
-  - whether the account on each Brex charge is one **they chose**, or one Brex filled in;
-  - where **class and department** come from, since Brex doesn't have them;
   - whether Brex can export **pending** charges (the one export had none);
   - whether **`User`** is the person who spent, or the card's owner, on shared cards;
   - the **direct-debit list**, and subscriptions that renew annually;
   - for the chase-list builder: the **cards, their users and channels**; what counts as **enough
     information** for a charge; the **reply format** they'd want;
-  - TYPE wording and REF NO. format: check `quickbooks.yaml` against what they actually type;
   - optionally: whether a hosted model that only ever sees merchant names would be acceptable.
 - [ ] **Pick a license** for both Cogs and add it to their `COG.md` frontmatter.
 
@@ -89,17 +105,28 @@ Per-field read accuracy on real data is still to be reported (rates only, never 
 - [x] Usage-billed vs fixed-price vendors: usage amounts may vary (a change over ±10% is flagged);
   fixed-price changes go to a person. Merchants not on the vendor list found through Brex's
   Merchant Name and Category.
-- [x] A QuickBooks entry (DATE, REF NO., TYPE, PAYEE, ACCOUNT, MEMO, CLASS, DEPARTMENT, CHARGE) for
-  every posted subscription charge; ACCOUNT from the Brex charge unless a coding rule overrides it;
-  blank fields don't block an entry.
+- [x] A nine-column QuickBooks file was built, then **removed**: accounting uploads the Brex
+  export itself, so only the memo matters. Coding rules, the chart of accounts and the unused
+  model code went with it.
 - [x] Review CSV for accounting, full JSON output, expected-but-missing list.
 - [x] **The upload file**: the Brex CSV with the subscription memo (accounting's OT Vendor
   Subscription List formula) filled on each subscription row, ready to upload as they do today.
 - [x] **A local web page** (`app/`, outside both Cogs): drop in the statement and earlier months,
   press Run, download the updated statement and the report, and see the Slack drafts. Local only,
   deletes everything when stopped.
-- [ ] The spreadsheet's column J in the memo: what it holds, and when it appears.
-- [ ] Possibly read the OT Vendor Subscription List itself as the vendor list (needs its headers).
+- [x] **Double-click launcher** (`Start Card Reconciliation.command`, Mac and Linux).
+- [x] **Context files uploaded on the page**, like the statements, laid over the launch context folder.
+- [x] **Windows and Intel Macs:** `Start Card Reconciliation.bat`, and `osx-64` and `win-64` locked
+  in each `pixi.toml`. The app runs the Cogs in UTF-8, stops on Windows' close-window signal, and
+  deletes leftovers from an interrupted run at the next start. **Not yet tried on a real Windows or
+  Intel Mac.**
+- [x] **`ACCOUNTING-GUIDE.md`**: setup and monthly steps for non-technical users.
+- [x] The spreadsheet's column J: it's Category and/or Event. The memo is now the sheet's own
+  formula, `{merchant_name} Paid by OT, Serving {department} {entity} {category}`.
+- [x] **The OT Vendor Subscription List as context** (`subscription-list.xlsx`, or the page's own
+  box): its Lookup List and last month's tab decide what's a subscription and fill the memo's
+  department, entity and category. On September's numbers, that should take coverage from 81%
+  to about 99%. **Still to measure on real data:** rerun `tools/compare_subscription_list.py`.
 
 **Before real data:**
 
@@ -110,13 +137,13 @@ Per-field read accuracy on real data is still to be reported (rates only, never 
 - [x] **Consecutive months:** established means charged in each of the two months before; gaps
   give `likely-recurring` with the months named.
 - [x] **No invented data in the defaults.** Context files are empty; the invented ones are test data.
-- [x] Real context via an override folder (`--context`), and `tools/vendors_to_yaml.py` for a real
-  vendor list.
+- [x] Real context via an override folder (`--context`). (`tools/vendors_to_yaml.py`, for a real
+  vendor list, was removed with the vendor list on 2026-11-16.)
+- [x] **Comparison with accounting's own record**: `tools/compare_subscription_list.py` checks a
+  month's results against that month's tab of the OT Vendor Subscription List (counts only).
 - [ ] **Evaluation script** (`pixi run eval`), built against a synthetic answer key. It reports:
-  - accuracy per QuickBooks field (PAYEE, ACCOUNT, CLASS, DEPARTMENT) against what accounting
-    actually entered;
-  - wrong values, which cost more than blanks;
-  - the share of entries flagged for review;
+  - memo accuracy against the memos accounting actually wrote;
+  - the share of memos flagged for review;
   - coverage: of the charges accounting treated as subscriptions, how many the Cog found.
 
   Any rules must be built from different months than the ones evaluated.
@@ -191,7 +218,6 @@ day one is quick.
 - [x] An override folder for real context files (`--context`), and a converter for a vendor list.
 - [ ] Real context files, in `private/context/`:
   - the vendor list (with `billing: fixed` for fixed-price subscriptions);
-  - coding rules, if accounting wants to override Brex's account or add class and department;
   - known recurring from the direct-debit list;
   - cards, users and channels.
 - [ ] Fill in the "Placeholders, until accounting confirms" sections of the frames.
@@ -229,8 +255,8 @@ Each of these was raised; none of them is being built yet.
 - Receipt parsing, including scanning receipts on a phone while travelling and submitting a travel
   report at the end. Whether it goes in the chase-list builder or its own Cog is still open.
 - Actually sending messages to Slack or email.
-- Importing into QuickBooks: the QuickBooks file is for a person to enter or paste from. How
-  accounting gets transactions into QuickBooks (by hand, assumed) isn't automated.
+- Importing into QuickBooks: a person uploads the updated statement. The upload itself isn't
+  automated.
 - Chase bank statements: they arrive cut off, which accounting has set aside as a separate
   discussion.
 - OSbig, Quansight and other entities.

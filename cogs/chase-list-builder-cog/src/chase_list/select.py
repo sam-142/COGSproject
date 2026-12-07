@@ -1,8 +1,9 @@
 """Decide, for each charge, whether to chase it, and where the message goes.
 
 Adds two inferred keys to every transaction:
-    route   the card's channel, from context/cards.yaml
-    chase   the decision: draft, already-chased or skip, with the reason
+    route   the card's channel, from context/cards.yaml (recorded; messages
+            currently go to each person, not to a channel)
+    chase   the decision: draft, needs-routing, already-chased or skip, with the reason
 
 Chase on pending: a pending charge is chased straight away, because people
 remember what they bought on Tuesday, not three weeks later.
@@ -37,8 +38,9 @@ def decide(transactions, policy, coded, log_entries):
     """`coded` maps transaction id -> (the auto-coder's entry status, its review note),
     or is empty.
 
-    Built to run on the auto-coder's updated statement: every subscription there
-    already has its memo, so what's left without one is what to chase."""
+    Built to run on Brex's export with the auto-coder's results: what it matched
+    to the subscription list is skipped, so what's left without a memo is what to
+    chase."""
     subs = subscription_vendors(transactions, policy["subscription_memo_marker"])
     for tx in transactions:
         p = tx["parsed"]
@@ -53,6 +55,10 @@ def decide(transactions, policy, coded, log_entries):
             status, reason = "skip", "declined charge"
         elif policy["skip_refunds"] and p["amount"] < 0:
             status, reason = "skip", "refund"
+        elif policy["skip_coded_by_auto_coder"] and entry_status == "next-month":
+            # Brex's export runs to the 1st of the next month: next month's run
+            # matches it to the list first, then chases what's left.
+            status, reason = "skip", "dated next month: next month's run covers it"
         elif policy["skip_coded_by_auto_coder"] and entry_status in ("ready", "waiting-for-post"):
             # A subscription, as far as the auto-coder is concerned. If it flagged
             # it for review, that review is accounting's, not a cardholder's.
@@ -66,8 +72,9 @@ def decide(transactions, policy, coded, log_entries):
             status, reason = "skip", "pending charge from a subscription vendor; it gets its memo once posted"
         elif policy["skip_when_receipt_and_memo"] and p["receipt_attached"] and p["memo"]:
             status, reason = "skip", "receipt attached and memo filled in"
-        elif tx["inferred"]["route"]["channel"] is None:
-            status, reason = "needs-routing", "card not in context/cards.yaml; a person picks who to ask"
+        elif not p["cardholder"]:
+            # Messages go to the person; with no name, a person picks who to ask.
+            status, reason = "needs-routing", "no name (User) on the export; a person picks who to ask"
         else:
             status, reason = "draft", "no memo: nothing on file says what this charge was for"
 

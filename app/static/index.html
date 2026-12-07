@@ -31,6 +31,7 @@
   .drop { position: relative; display: block; border: 2px dashed var(--line); border-radius: 10px;
           padding: 18px; cursor: pointer; min-height: 130px; background: var(--card); }
   .drop.over { border-color: var(--accent); background: var(--drop); }
+  .drop code { font-size: 12px; }
   .drop strong { display: block; }
   .drop .hint { color: var(--muted); font-size: 13px; }
   .drop ul { margin: 10px 0 0; padding-left: 18px; font-size: 13px; word-break: break-all; }
@@ -44,7 +45,7 @@
   button:disabled { opacity: .5; cursor: default; }
   .status { color: var(--muted); }
   .error { background: var(--error-bg); color: var(--error); border-radius: 8px; padding: 12px 14px; margin-top: 16px; }
-  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
   @media (max-width: 640px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
   .tile { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
   .tile .n { font-size: 26px; font-weight: 700; }
@@ -55,12 +56,28 @@
   .about { color: var(--muted); font-size: 13px; }
   details { margin-top: 10px; }
   summary { cursor: pointer; color: var(--muted); }
+  details.section { margin-top: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  details.section > summary { list-style: none; display: flex; align-items: center; gap: 10px;
+                              padding: 14px 16px; color: var(--text); }
+  details.section > summary::-webkit-details-marker { display: none; }
+  details.section > summary::before { content: "▸"; color: var(--muted); transition: transform .15s; }
+  details.section[open] > summary::before { transform: rotate(90deg); }
+  details.section > summary h2 { margin: 0; font-size: 17px; }
+  details.section > summary .count { font-size: 13px; font-weight: 600; color: var(--muted); background: var(--quote);
+                                     border-radius: 999px; padding: 1px 9px; }
+  .section-body { padding: 0 16px 16px; }
+  .section-body > p.status { margin-top: 0; }
   table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); font-size: 14px; }
   th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { color: var(--muted); font-weight: 600; font-size: 13px; }
   td.num { text-align: right; white-space: nowrap; }
+  td.nowrap { white-space: nowrap; }
+  .scroll { overflow-x: auto; }
+  td.fits { white-space: nowrap; font-family: ui-monospace, monospace; font-size: 12px; }
+  td .mismatch { font-size: 12px; color: var(--muted, #666); margin-top: 2px; }
   .warnings { background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 10px 14px; font-size: 14px; }
   .warnings ul { margin: 0; padding-left: 18px; }
+  #warnings-block { margin-top: 16px; }
   .draft { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
   .draft header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
   .draft pre { margin: 0; white-space: pre-wrap; word-break: break-word; background: var(--quote);
@@ -74,9 +91,10 @@
 <body>
 <main>
   <h1>Card Reconciliation</h1>
-  <p class="lede">Add this month's Brex statement and press Run. You'll get the statement with
-    subscription memos filled in, a review report, and a Slack message drafted for every other
-    charge that still needs details. Everything stays on this computer, and nothing is sent.</p>
+  <p class="lede">Add this month's Brex statement and the OT Vendor Subscription List, and press Run.
+    You'll get the QuickBooks upload file with memos copied from the list, the charges to review, and
+    a Slack message drafted for every charge that still needs details. Everything stays on this
+    computer, and nothing is sent.</p>
 
   <form id="form" class="card">
     <div class="drops">
@@ -86,11 +104,12 @@
         <input type="file" name="statement" accept=".csv,text/csv">
         <ul></ul>
       </label>
-      <label class="drop" id="drop-history">
-        <strong>Earlier months (optional)</strong>
-        <span class="hint">Drop the previous months' Brex CSVs. Two or more months let charges be
-          confirmed as recurring.</span>
-        <input type="file" name="history" accept=".csv,text/csv" multiple>
+      <label class="drop" id="drop-sublist">
+        <strong>OT Vendor Subscription List</strong>
+        <span class="hint">The latest copy, with last month's tab filled in: in Google Sheets, File →
+          Download → Microsoft Excel (.xlsx). Charges are matched to it, and get its memo.
+          Kept for every run until you press Clear.</span>
+        <input type="file" name="sublist" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
         <ul></ul>
       </label>
     </div>
@@ -106,40 +125,74 @@
   <section id="results" hidden>
     <h2>Results</h2>
     <div class="tiles">
-      <div class="tile"><div class="n" id="n-memos"></div><div class="l">subscription memos written</div></div>
-      <div class="tile"><div class="n" id="n-flagged"></div><div class="l">subscriptions to check</div></div>
-      <div class="tile"><div class="n" id="n-drafts"></div><div class="l">Slack messages drafted</div></div>
-      <div class="tile"><div class="n" id="n-routing"></div><div class="l">drafts with no channel</div></div>
+      <div class="tile"><div class="n" id="n-flagged"></div><div class="l">charges to review</div></div>
+      <div class="tile"><div class="n" id="n-missing"></div><div class="l">subscriptions not charged this month</div></div>
+      <div class="tile"><div class="n" id="n-drafts"></div><div class="l">Slack messages, one per person</div></div>
+      <div class="tile"><div class="n" id="n-routing"></div><div class="l">charges chased</div></div>
+      <div class="tile"><div class="n" id="n-memos"></div><div class="l">memos copied from the list</div></div>
     </div>
-    <p class="status" id="history-line"></p>
+    <p class="status" id="summary-line"></p>
 
-    <h2>Download</h2>
+    <h2 style="margin-top:20px">Download</h2>
     <div class="list" id="downloads-main"></div>
     <details><summary>Other files</summary><div class="list" id="downloads-other" style="margin-top:10px"></div></details>
 
     <div id="warnings-block" hidden>
-      <h2>Warnings</h2>
       <div class="warnings"><ul id="warnings"></ul></div>
     </div>
 
-    <div id="drafts-block" hidden>
-      <h2>Slack drafts</h2>
-      <p class="status">Nothing has been sent. Read each draft, then copy it into the channel shown.</p>
-      <div id="drafts"></div>
-    </div>
+    <details class="section" id="flagged-block" open hidden>
+      <summary><h2>Charges to review</h2><span class="count" id="c-flagged"></span></summary>
+      <div class="section-body">
+        <p class="status">Matched to the list, with their memo copied, but the date or the amount moved
+          (or the card is another). Check each one before uploading.</p>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Merchant</th><th>Date</th><th class="num">Amount</th><th>What's different</th></tr></thead>
+            <tbody id="flagged"></tbody>
+          </table>
+        </div>
+      </div>
+    </details>
 
-    <div id="flagged-block" hidden>
-      <h2>Subscriptions to check</h2>
-      <table>
-        <thead><tr><th>Merchant</th><th>Date</th><th class="num">Amount</th><th>Why</th></tr></thead>
-        <tbody id="flagged"></tbody>
-      </table>
-    </div>
+    <details class="section" id="missing-block" open hidden>
+      <summary><h2>Subscriptions not charged this month</h2><span class="count" id="c-missing"></span></summary>
+      <div class="section-body">
+        <p class="status">On last month's tab (or the yearly tab, due this month), with no charge this month.
+          Cancelled, missed, or billed differently? Check each one.</p>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Vendor</th><th>Charged last month</th><th>Row on the list</th><th class="num">Amount</th><th>Why it's flagged</th></tr></thead>
+            <tbody id="missing"></tbody>
+          </table>
+        </div>
+      </div>
+    </details>
 
-    <div id="missing-block" hidden>
-      <h2>Subscriptions that didn't charge this month</h2>
-      <p id="missing"></p>
-    </div>
+    <details class="section" id="drafts-block" hidden>
+      <summary><h2>Slack messages</h2><span class="count" id="c-drafts"></span></summary>
+      <div class="section-body">
+        <p class="status">Nothing has been sent. Read each message, then copy it to the person it's for.</p>
+        <div id="drafts"></div>
+      </div>
+    </details>
+
+    <details class="section" id="charges-block" hidden>
+      <summary><h2>All transactions</h2><span class="count" id="c-charges"></span></summary>
+      <div class="section-body">
+        <p class="status">What happened to each charge and why, with the row on the subscription list it
+          matched or came closest to, and under the reason each column that didn't match, with both values.
+          Then the list's rows no charge matched. The same as the review report download.</p>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Outcome</th><th>Merchant</th><th>Date</th><th class="num">Amount</th><th>Card</th>
+              <th>User</th><th>Why</th><th>Row on the list</th><th>Date · amount · card · person fit?</th></tr></thead>
+            <tbody id="charges"></tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+
   </section>
 </main>
 
@@ -150,7 +203,7 @@
   const runButton = document.getElementById("run");
   const statusEl = document.getElementById("status");
   const errorEl = document.getElementById("error");
-  const files = { statement: [], history: [] };
+  const files = { statement: [], sublist: [] };
 
   // Every value from a statement is shown as text, never as HTML.
   const el = (tag, value, cls) => { const e = document.createElement(tag);
@@ -163,13 +216,19 @@
   }
 
   function add(kind, fileList) {
+    if (kind === "sublist") {
+      const ok = [...fileList].filter(f => f.name.toLowerCase().endsWith(".xlsx"));
+      if (ok.length < fileList.length) showError("The subscription list is an .xlsx file: in Google Sheets, File → Download → Microsoft Excel.");
+      if (ok.length) files.sublist = ok.slice(-1);
+      return render(kind);
+    }
     const csvs = [...fileList].filter(f => f.name.toLowerCase().endsWith(".csv"));
     if (csvs.length < fileList.length) showError("Only .csv files can be added.");
-    files[kind] = kind === "statement" ? csvs.slice(-1) : files[kind].concat(csvs);
+    files.statement = csvs.slice(-1);
     render(kind);
   }
 
-  for (const kind of ["statement", "history"]) {
+  for (const kind of ["statement", "sublist"]) {
     const zone = document.getElementById(`drop-${kind}`);
     const input = zone.querySelector("input");
     input.addEventListener("change", () => { add(kind, input.files); input.value = ""; });
@@ -180,7 +239,8 @@
   }
 
   document.getElementById("clear").addEventListener("click", () => {
-    files.statement = []; files.history = []; render("statement"); render("history");
+    files.statement = []; files.sublist = [];
+    render("statement"); render("sublist");
     document.getElementById("results").hidden = true; errorEl.hidden = true; statusEl.textContent = "";
   });
 
@@ -201,9 +261,11 @@
     const card = el("div", undefined, "draft");
     const head = el("header");
     const title = el("div");
-    title.append(el("strong", `${d.merchant}`),
-                 el("span", ` · ${d.amount} · ${d.date}${d.cardholder ? " · " + d.cardholder : ""}`, "about"));
-    if (d.needs_routing) title.append(el("span", "no channel for this card", "tag"));
+    const n = d.charges.length;
+    title.append(el("strong", d.to || "No name on the export"),
+                 el("span", ` · ${n} charge${n === 1 ? "" : "s"}: ` +
+                            d.charges.map(c => `${c.merchant} ${c.amount}`).join(", "), "about"));
+    if (d.needs_routing) title.append(el("span", "pick who to ask", "tag"));
     const copy = el("button", "Copy", "small secondary");
     copy.type = "button";
     copy.addEventListener("click", async () => {
@@ -217,22 +279,10 @@
   }
 
   function showDrafts(drafts) {
-    const groups = new Map();
-    for (const d of drafts) {
-      const key = d.channel || "No channel: card not in the card list";
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(d);
-    }
-    const keys = [...groups.keys()].sort((a, b) => (a.startsWith("No channel") ? -1 : b.startsWith("No channel") ? 1 : a.localeCompare(b)));
-    const out = [];
-    for (const k of keys) {
-      out.push(el("h3", `${k} (${groups.get(k).length})`));
-      const list = el("div", undefined, "list");
-      list.append(...groups.get(k).map(draftCard));
-      out.push(list);
-    }
-    document.getElementById("drafts").replaceChildren(...out);
-    document.getElementById("drafts-block").hidden = !drafts.length;
+    const list = el("div", undefined, "list");
+    list.append(...drafts.map(draftCard));
+    document.getElementById("drafts").replaceChildren(list);
+    section("drafts", drafts.length, "message", "messages");
   }
 
   form.addEventListener("submit", async e => {
@@ -240,7 +290,7 @@
     errorEl.hidden = true;
     const body = new FormData();
     body.append("statement", files.statement[0]);
-    files.history.forEach(f => body.append("history", f));
+    files.sublist.forEach(f => body.append("sublist", f));
     runButton.disabled = true; statusEl.textContent = "Running… (the first run can take a minute)";
     try {
       const res = await fetch("/run", { method: "POST", body, headers: { "X-Token": TOKEN } });
@@ -254,15 +304,27 @@
     }
   });
 
+  // A section shows its count in its heading, and is hidden when it's empty.
+  function section(id, n, one, many) {
+    document.getElementById(`c-${id}`).textContent = `${n} ${n === 1 ? one : many}`;
+    document.getElementById(`${id}-block`).hidden = !n;
+  }
+
   function show(data) {
     const c = data.counts;
     document.getElementById("n-memos").textContent = c.memos;
     document.getElementById("n-flagged").textContent = c.flagged;
-    document.getElementById("n-drafts").textContent = c.drafts + c.needs_routing;
-    document.getElementById("n-routing").textContent = c.needs_routing;
-    document.getElementById("history-line").textContent = c.history_months.length
-      ? `${c.transactions} transactions. History used: ${c.history_months.join(", ")}.`
-      : `${c.transactions} transactions. No earlier months were added, so subscriptions can't be confirmed as recurring yet.`;
+    document.getElementById("n-missing").textContent = c.not_charged;
+    document.getElementById("n-drafts").textContent = c.messages;
+    document.getElementById("n-routing").textContent = c.charges_chased;
+    const sl = data.subscription_list;
+    document.getElementById("summary-line").textContent = !sl
+      ? `${c.transactions} transactions. No subscription list was added, so nothing was matched.`
+      : `${c.transactions} transactions, matched against ` +
+        (sl.last_month_tab ? `the month tab "${sl.last_month_tab}" (${sl.last_month}, ${sl.last_month_charges} charges` +
+                             (sl.months_back > 1 ? `, ${sl.months_back} months back: there was no tab for last month)` : ")")
+                           : `no month tab (none from the 3 months before)`) +
+        ` and ${sl.yearly_subscriptions} yearly subscriptions (${sl.yearly_due_this_month} due this month).`;
 
     document.getElementById("downloads-main").replaceChildren(
       ...data.downloads.filter(d => d.main).map(d => downloadRow(data.run, d)));
@@ -279,10 +341,35 @@
       tr.append(el("td", f.merchant), el("td", f.date), el("td", f.amount, "num"), el("td", f.note));
       return tr;
     }));
-    document.getElementById("flagged-block").hidden = !data.flagged.length;
+    section("flagged", data.flagged.length, "charge", "charges");
 
-    document.getElementById("missing").textContent = data.missing.join(", ");
-    document.getElementById("missing-block").hidden = !data.missing.length;
+    const fit = v => v === "yes" ? "✓" : v === "no" ? "✗" : "·";
+    // The reason, then each column that didn't match on its own line (as text, never HTML).
+    const reasonCell = c => {
+      const td = el("td", c.reason + (c.status === "pending" ? " (pending)" : ""));
+      for (const m of (c.mismatches || "").split("; ").filter(Boolean)) td.append(el("div", m, "mismatch"));
+      return td;
+    };
+    document.getElementById("charges").replaceChildren(...data.charges.map(c => {
+      const tr = el("tr");
+      const row = c.list_row ? `${c.list_row}` + (c.change_percent ? ` (${c.change_percent}%` +
+                  (c.days_off ? `, ${c.days_off} days)` : ")") : "") : "";
+      tr.append(el("td", c.outcome), el("td", c.merchant), el("td", c.transaction_date),
+                el("td", c.amount, "num"), el("td", c.card_last4), el("td", c.user),
+                reasonCell(c), el("td", row),
+                el("td", c.list_row ? ["date", "amount", "card", "cardholder"]
+                                        .map(k => fit(c[k + "_matches"])).join(" ") : "", "fits"));
+      return tr;
+    }));
+    section("charges", c.transactions, "transaction", "transactions");
+    document.getElementById("charges-block").hidden = !data.charges.length;
+
+    document.getElementById("missing").replaceChildren(...data.missing.map(m => {
+      const tr = el("tr");
+      tr.append(el("td", m.vendor), el("td", m.charged, "nowrap"), el("td", m.row), el("td", m.amount, "num"), el("td", m.flag));
+      return tr;
+    }));
+    section("missing", data.missing.length, "subscription", "subscriptions");
 
     document.getElementById("results").hidden = false;
     document.getElementById("results").scrollIntoView({ behavior: "smooth" });

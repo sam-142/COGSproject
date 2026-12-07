@@ -1,28 +1,24 @@
-"""Load and check the lookup files in context/.
+"""Load and check what the auto-coder reads besides the export:
 
-These are structured data the code reads directly: vendor patterns, the known
-recurring list, coding rules and the chart of accounts. (The Markdown files in
-frames/ are different: they are org context written for a model to read.)
+  matching.yaml           the tolerances for "roughly the same amount" and
+                          "roughly the same date". Settings, so the defaults are real.
+  subscription-list.xlsx  accounting's OT Vendor Subscription List. Never in
+                          context/: only from an override folder (--context),
+                          because it's real data.
 
-The files are checked against each other here, once, so a typo in a rule fails
-at load time instead of turning into a quietly wrong coding.
+Checked here, once, so a typo fails at load time instead of turning into a
+quietly wrong match.
 """
-import string
+import hashlib
 from pathlib import Path
 
 import yaml
 
-from cog_transactions.vendors import DEFAULT_SUBSCRIPTION_CATEGORIES, compile_vendors
-
 COG_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DIR = COG_ROOT / "context"
-FILES = ("vendors", "known-recurring", "coding-rules", "chart-of-accounts", "quickbooks")
-
-# QuickBooks entry settings, used when quickbooks.yaml leaves one out.
-QB_DEFAULTS = {"subscription_memo": "{statement_descriptor} Paid by OT, Serving {department} OT",
-               "type_charge": "Credit Card Expense", "type_credit": "Credit Card Credit",
-               "date_format": "%m/%d/%Y", "ref_field": "card_last4", "ref_max_length": None}
-RULE_FIELDS = ("payee", "account", "class", "department")
+SETTINGS = "matching.yaml"
+SUBSCRIPTION_LIST = "subscription-list.xlsx"
+DEFAULTS = {"amount_tolerance_percent": 10, "date_tolerance_days": 5}
 
 
 class ContextError(ValueError):
@@ -43,79 +39,55 @@ def check_override_dir(override_dir, names):
 
 
 def _read(path):
-    if not path.exists():
-        raise ContextError(f"missing context file {path}")
-    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        where = f" (line {mark.line + 1})" if mark else ""
+        raise ContextError(f"{path.name} isn't valid YAML{where}") from None
+    except UnicodeDecodeError:
+        raise ContextError(f"{path.name} isn't a text file") from None
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ContextError(f"{path.name} should be a set of `key: value` settings, not a {type(data).__name__}")
+    return data
 
 
 def load(override_dir=None):
-    """Read the four lookup files. A file in `override_dir` replaces this Cog's
-    default; any file it doesn't have keeps the default. That lets real data
-    (a vendor list, coding rules) live outside the repo, in private/, one file
-    at a time."""
-    check_override_dir(override_dir, [f"{n}.yaml" for n in FILES])
-    sources = {}
-    for name in FILES:
-        own = Path(override_dir) / f"{name}.yaml" if override_dir else None
-        sources[name] = own if own and own.exists() else DEFAULT_DIR / f"{name}.yaml"
-    raw = {name: _read(path) for name, path in sources.items()}
-    warnings = []
+    """A file in `override_dir` replaces this Cog's default; the subscription
+    list only ever comes from there."""
+    check_override_dir(override_dir, [SETTINGS, SUBSCRIPTION_LIST])
+    own = Path(override_dir) / SETTINGS if override_dir else None
+    settings_path = own if own and own.exists() else DEFAULT_DIR / SETTINGS
+    raw = _read(settings_path)
+    settings = dict(DEFAULTS)
+    for k in DEFAULTS:
+        if k in raw:
+            v = raw[k]
+            if not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0:
+                raise ContextError(f"{SETTINGS}: {k} must be a number of at least 0, not {v!r}")
+            settings[k] = v
 
-    try:
-        vendors = compile_vendors(raw["vendors"].get("vendors", []))
-    except ValueError as e:
-        raise ContextError(f"vendors: {e}") from e
-
-    chart = raw["chart-of-accounts"]
-    allowed = {
-        "account": {str(a["number"]) for a in chart.get("accounts", [])},
-        "class": set(chart.get("classes", [])),
-        "department": set(chart.get("departments", [])),
-        "entity": set(chart.get("entities", [])),
-    }
-
-    # Rules and known-recurring entries apply by vendor id, whether the id comes
-    # from the vendor list or from Brex's Merchant Name (`datadog` for "Datadog"),
-    # so an entry for a vendor not on the list is kept, not rejected.
-    rules = {}
-    for r in raw["coding-rules"].get("rules", []):
-        vid = str(r["vendor"])
-        rule = {k: str(r[k]) for k in RULE_FIELDS if r.get(k) not in (None, "")}
-        for field in ("account", "class", "department"):
-            # An empty list in the chart means it wasn't supplied: nothing to check against.
-            if field in rule and allowed[field] and rule[field] not in allowed[field]:
-                raise ContextError(f"coding-rules: {vid} uses {field} {rule[field]!r}, not in chart-of-accounts")
-        rules[vid] = rule
-
-    known = {}
-    for k in raw["known-recurring"].get("recurring", []):
-        known[str(k["vendor"])] = {"cadence": k.get("cadence", "monthly"), "amount": k.get("amount")}
-
-    qb = {**QB_DEFAULTS, **{k: v for k, v in (raw["quickbooks"] or {}).items() if k in QB_DEFAULTS}}
-    from auto_coder.coding import MEMO_FIELDS
-    try:
-        used = {f for _, f, _, _ in string.Formatter().parse(qb["subscription_memo"]) if f is not None}
-    except ValueError as e:
-        raise ContextError(f"quickbooks: subscription_memo: {e}") from e
-    if used - set(MEMO_FIELDS):
-        raise ContextError(f"quickbooks: subscription_memo uses unknown field(s) "
-                           f"{', '.join(sorted(used - set(MEMO_FIELDS)))}; allowed: {', '.join(MEMO_FIELDS)}")
-    if qb["ref_field"] not in ("card_last4", "reference_id", "transaction_id"):
-        raise ContextError("quickbooks: ref_field must be card_last4, reference_id or transaction_id, "
-                           f"not {qb['ref_field']!r}")
+    sheet, sheet_version = None, {"version": "None", "status": "empty", "from": "default"}
+    own = Path(override_dir) / SUBSCRIPTION_LIST if override_dir else None
+    if own and own.exists():
+        from auto_coder.subscription_list import SheetError, SubscriptionList
+        try:
+            sheet = SubscriptionList.read(own)
+        except SheetError as e:
+            raise ContextError(f"{SUBSCRIPTION_LIST} {e}") from None
+        sheet_version = {"version": hashlib.sha256(own.read_bytes()).hexdigest()[:12],
+                         "status": "real", "from": "override"}
 
     return {
-        "vendors": vendors,
-        "rules": rules,
-        "known_recurring": known,
-        "quickbooks": qb,
-        "subscription_categories": tuple(raw["vendors"].get("brex_subscription_categories")
-                                         or DEFAULT_SUBSCRIPTION_CATEGORIES),
-        # Recorded on every run, so a result says which version of the org
-        # knowledge produced it, and whether that knowledge was real.
-        "versions": {name: {"version": str(raw[name].get("version")),
-                            "status": raw[name].get("status", "unspecified"),
-                            "from": "override" if sources[name].parent != DEFAULT_DIR else "default"}
-                     for name in FILES},
-        "warnings": warnings,
+        "settings": settings,
+        # The whole spreadsheet; core picks last month's tab once it knows the month.
+        "subscription_list": sheet,
+        # Recorded on every run, so a result says what it was matched against.
+        "versions": {
+            "matching": {"version": str(raw.get("version")), "status": raw.get("status", "unspecified"),
+                         "from": "override" if settings_path.parent != DEFAULT_DIR else "default"},
+            "subscription-list": sheet_version,
+        },
     }

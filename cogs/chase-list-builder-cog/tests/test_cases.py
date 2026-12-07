@@ -24,7 +24,7 @@ def chase(result, tx_id):
 
 
 def draft(result, tx_id):
-    return next(d for d in result["drafts"] if d["transaction_id"] == tx_id)
+    return next(d for d in result["drafts"] if tx_id in d["transaction_ids"])
 
 
 # --- malformed ---------------------------------------------------------------
@@ -56,18 +56,22 @@ def test_empty_export_alongside_a_real_one_changes_nothing():
 
 # --- routing -----------------------------------------------------------------
 
-def test_known_card_goes_to_its_channel():
+def test_messages_go_to_the_person_whatever_the_card():
+    # Known card or not, a charge with a name goes to that person.
     result = run("routing/export.csv")
-    assert chase(result, "rt_known")["status"] == "draft"
-    assert draft(result, "rt_known")["channel"] == "#card-1290"
+    assert chase(result, "rt_known")["status"] == chase(result, "rt_unknown_card")["status"] == "draft"
+    assert draft(result, "rt_known")["to"] == "Alex Rivera"
+    assert draft(result, "rt_unknown_card")["to"] == "Taylor Brooks"
+    # The card's channel is still recorded, for when channels are used again.
+    by_id = {t["id"]: t for t in result["transactions"]}
+    assert by_id["rt_known"]["inferred"]["route"]["channel"] == "#card-1290"
 
 
-@pytest.mark.parametrize("tx_id", ["rt_unknown_card", "rt_no_card"])
-def test_unknown_or_missing_card_needs_routing(tx_id):
+def test_no_name_needs_routing():
     result = run("routing/export.csv")
-    assert chase(result, tx_id)["status"] == "needs-routing"
-    d = draft(result, tx_id)
-    assert d["channel"] is None and d["needs_routing"]
+    assert chase(result, "rt_no_card")["status"] == "needs-routing"
+    d = draft(result, "rt_no_card")
+    assert d["to"] is None and d["needs_routing"]
 
 
 def test_missing_card_number_shows_as_unknown_in_the_draft():
@@ -165,38 +169,41 @@ def test_chased_while_pending_is_not_chased_again_once_posted(tmp_path):
 
 @pytest.mark.parametrize("tx_id", ["ss_here", "ss_channel", "ss_backticks"])
 def test_descriptor_cant_ping_or_break_formatting(tx_id):
-    text = draft(run("slack-safety/export.csv"), tx_id)["text"]
-    merchant_line = next(line for line in text.splitlines() if line.startswith(">"))
-    assert "@" not in merchant_line and "<!" not in merchant_line and "`" not in merchant_line
+    result = run("slack-safety/export.csv")
+    d = draft(result, tx_id)
+    n = d["transaction_ids"].index(tx_id) + 1
+    line = next(line for line in d["text"].splitlines() if line.startswith(f"{n}. ") and "ref:" not in line)
+    assert "@" not in line and "<!" not in line and "`" not in line
 
 
 def test_cardholder_name_cant_ping_either(tmp_path):
     template = tmp_path / "t.md"
-    template.write_text("Card holder: {cardholder}\n")
+    template.write_text("Card holder: {cardholder}\n--- each charge ---\n{merchant}\n--- after the charges ---\n")
     text = draft(run("slack-safety/export.csv", template_path=template), "ss_holder")["text"]
-    assert text == "Card holder: (at)everyone\n"
+    assert text == "Card holder: (at)everyone\n\nCorner Deli\n"
 
 
 # --- an override folder replaces context files one by one --------------------
 
 def test_override_folder_replaces_only_the_files_it_has(tmp_path):
-    (tmp_path / "message-template.md").write_text("Ask about {merchant} on {card_last4}\n")
+    (tmp_path / "message-template.md").write_text(
+        "--- each charge ---\nAsk about {merchant} on {card_last4}\n--- after the charges ---\n")
     (tmp_path / "cards.yaml").write_text(
         'status: real\ncards:\n  - {last4: "1290", cardholder: A, channel: "#travel-card"}\n')
     result = run("routing/export.csv", context_dir=tmp_path)
     assert draft(result, "rt_known") == {
-        "id": "draft-rt_known", "transaction_id": "rt_known", "channel": "#travel-card",
+        "id": "draft-alex-rivera", "to": "Alex Rivera", "transaction_ids": ["rt_known"],
         "needs_routing": False, "text": "Ask about Delta Air Lines on 1290\n"}
     versions = result["run"]["context"]
     assert versions["cards"]["from"] == "override" and versions["chase-policy"]["from"] == "default"
 
 
 def test_template_flag_beats_the_override_folder(tmp_path):
-    (tmp_path / "message-template.md").write_text("from the folder\n")
+    (tmp_path / "message-template.md").write_text("from the folder\n--- each charge ---\n{n}\n--- after the charges ---\n")
     flag = tmp_path / "flag.md"
-    flag.write_text("from the flag\n")
+    flag.write_text("from the flag\n--- each charge ---\n{n}\n--- after the charges ---\n")
     result = run("routing/export.csv", context_dir=tmp_path, template_path=flag)
-    assert draft(result, "rt_known")["text"] == "from the flag\n"
+    assert draft(result, "rt_known")["text"] == "from the flag\n\n1\n"
 
 
 # --- declined ----------------------------------------------------------------
@@ -291,20 +298,34 @@ def test_pending_one_offs_are_still_chased_early(after):
     assert chase(after, "px_0929b")["status"] == "draft"      # Marriott hold
 
 
-def test_raw_export_warns_that_subscriptions_will_be_chased():
+def test_without_the_auto_coders_results_it_warns_that_subscriptions_are_chased():
     raw = run("baseline/brex-transactions-2026-09.csv")
-    assert any("is this the raw Brex export" in w for w in raw["run"]["warnings"])
-    assert not any("is this the raw Brex export" in w for w in run(AFTER)["run"]["warnings"])
+    assert any("subscriptions are chased too" in w for w in raw["run"]["warnings"])
+    assert not any("subscriptions are chased too" in w for w in run(AFTER)["run"]["warnings"])
 
 
 # --- the cardholder's name in the draft ----------------------------------------
 
 def test_draft_names_the_cardholder():
     text = draft(run("routing/export.csv"), "rt_known")["text"]
-    assert text.startswith("A charge on the card ending 1290 (Alex Rivera) needs a few details")
+    assert text.startswith("Hi Alex Rivera, accounting needs a few details on 1 charge on your card:")
+    assert "1. Delta Air Lines, 684.40 USD on 2026-09-10, card ending 1290" in text
 
 
 def test_draft_says_so_when_the_name_is_missing():
     # rt_no_card has neither a card number nor a name on the export.
     text = draft(run("routing/export.csv"), "rt_no_card")["text"]
-    assert "card ending ???? (name not on the export)" in text
+    assert text.startswith("Hi name not on the export,") and "card ending ????" in text
+
+
+# --- a broken context file is a one-line error, not a crash ----------------------
+
+@pytest.mark.parametrize("content, message", [
+    ("cards: [unclosed\n", "isn't valid YAML"),
+    ("- just\n- a list\n", "should be a set of `key: value` settings"),
+])
+def test_broken_context_file_is_explained(tmp_path, content, message):
+    from chase_list import context
+    (tmp_path / "cards.yaml").write_text(content)
+    with pytest.raises(context.ContextError, match=message):
+        context.load(tmp_path)

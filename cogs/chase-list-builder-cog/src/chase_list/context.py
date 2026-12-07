@@ -1,5 +1,5 @@
-"""Load and check the files in context/: cards, chase policy, message template,
-and the shared vendor patterns.
+"""Load and check the files in context/: cards, chase policy and the message
+template.
 
 Everything is checked once, at load, so a typo fails the run instead of
 producing a message with a broken placeholder or a card routed nowhere.
@@ -9,17 +9,20 @@ from pathlib import Path
 
 import yaml
 
-from cog_transactions.vendors import DEFAULT_SUBSCRIPTION_CATEGORIES, compile_vendors
-
 COG_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DIR = COG_ROOT / "context"
 TEMPLATE_NAME = "message-template.md"
 
-# What a template may use. See context/README.md.
+# One message per person. The template has three parts, split by these two
+# lines: the opening, one line per charge (repeated), and the closing.
+EACH_CHARGE = "--- each charge ---"
+AFTER_CHARGES = "--- after the charges ---"
+# What each part may use. See context/README.md.
 PLACEHOLDERS = {
-    "card_last4", "cardholder", "channel", "merchant", "descriptor", "vendor", "amount", "currency",
-    "original_amount", "date", "status", "status_note", "questions", "reply_form",
-    "transaction_id",
+    "opening": {"cardholder", "count", "charges"},
+    "charge": {"n", "card_last4", "merchant", "descriptor", "vendor", "amount", "currency",
+               "original_amount", "date", "status", "status_note", "transaction_id"},
+    "closing": {"cardholder", "count", "charges", "questions", "reply_form"},
 }
 
 
@@ -49,37 +52,55 @@ def _pick(override_dir, filename):
 def _yaml(path):
     if not path.exists():
         raise ContextError(f"missing context file {path}")
-    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        where = f" (line {mark.line + 1})" if mark else ""
+        raise ContextError(f"{path.name} isn't valid YAML{where}") from None
+    except UnicodeDecodeError:
+        raise ContextError(f"{path.name} isn't a text file") from None
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ContextError(f"{path.name} should be a set of `key: value` settings, not a {type(data).__name__}")
+    return data
 
 
 def load_template(path):
+    """-> {"opening": ..., "charge": ..., "closing": ...}, each checked."""
     path = Path(path)
     if not path.exists():
         raise ContextError(f"missing message template {path}")
-    text = path.read_text(encoding="utf-8")
-    try:
-        used = {field for _, field, _, _ in string.Formatter().parse(text) if field is not None}
-    except ValueError as e:
-        raise ContextError(f"{path.name}: {e} (write {{{{ or }}}} for a literal brace)") from e
-    unknown = used - PLACEHOLDERS
-    if unknown:
-        raise ContextError(f"{path.name}: unknown placeholder(s) {', '.join(sorted(unknown))}; "
-                           f"allowed: {', '.join(sorted(PLACEHOLDERS))}")
-    return text
+    lines = path.read_text(encoding="utf-8").splitlines()
+    marks = [i for i, line in enumerate(lines) if line.strip() in (EACH_CHARGE, AFTER_CHARGES)]
+    if [lines[i].strip() for i in marks] != [EACH_CHARGE, AFTER_CHARGES]:
+        raise ContextError(f"{path.name}: needs a line `{EACH_CHARGE}` and then a line `{AFTER_CHARGES}`, "
+                           "splitting the opening, the line for each charge, and the closing")
+    a, b = marks
+    parts = {"opening": "\n".join(lines[:a]).strip("\n"), "charge": "\n".join(lines[a + 1:b]).strip("\n"),
+             "closing": "\n".join(lines[b + 1:]).strip("\n")}
+    for name, text in parts.items():
+        try:
+            used = {field for _, field, _, _ in string.Formatter().parse(text) if field is not None}
+        except ValueError as e:
+            raise ContextError(f"{path.name}: {e} (write {{{{ or }}}} for a literal brace)") from e
+        unknown = used - PLACEHOLDERS[name]
+        if unknown:
+            raise ContextError(f"{path.name}: unknown placeholder(s) in the {name}: {', '.join(sorted(unknown))}; "
+                               f"allowed there: {', '.join(sorted(PLACEHOLDERS[name]))}")
+    if not parts["charge"]:
+        raise ContextError(f"{path.name}: the line for each charge is empty")
+    return parts
 
 
 def load(override_dir=None, template_path=None):
     """Read the context files. A file in `override_dir` replaces this Cog's
-    default, file by file, so real cards, policy, template or vendor list can
-    live outside the repo, in private/. `template_path` wins over both."""
-    check_override_dir(override_dir, ["vendors.yaml", "cards.yaml", "chase-policy.yaml", TEMPLATE_NAME])
-    sources = {name: _pick(override_dir, f"{name}.yaml") for name in ("vendors", "cards", "chase-policy")}
+    default, file by file, so real cards, policy or template can live outside
+    the repo, in private/. `template_path` wins over both."""
+    check_override_dir(override_dir, ["cards.yaml", "chase-policy.yaml", TEMPLATE_NAME])
+    sources = {name: _pick(override_dir, f"{name}.yaml") for name in ("cards", "chase-policy")}
     raw = {name: _yaml(path) for name, path in sources.items()}
-
-    try:
-        vendors = compile_vendors(raw["vendors"].get("vendors", []))
-    except ValueError as e:
-        raise ContextError(f"vendors: {e}") from e
 
     cards = {}
     for c in raw["cards"].get("cards", []):
@@ -99,10 +120,7 @@ def load(override_dir=None, template_path=None):
 
     template_path = Path(template_path) if template_path else _pick(override_dir, TEMPLATE_NAME)
     return {
-        "vendors": vendors,
         "cards": cards,
-        "subscription_categories": tuple(raw["vendors"].get("brex_subscription_categories")
-                                         or DEFAULT_SUBSCRIPTION_CATEGORIES),
         "policy": {
             "skip_refunds": bool(policy.get("skip_refunds", True)),
             "skip_coded_by_auto_coder": bool(policy.get("skip_coded_by_auto_coder", True)),

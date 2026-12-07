@@ -8,26 +8,17 @@ copy drifts from `sample-data/`.
 
 | Folder | What it tests |
 |---|---|
-| `context/` | the **invented** vendors, coding rules, chart of accounts and known-recurring list the tests and demo run on. The Cog's own defaults are empty |
-| `baseline/` | a realistic September 2026, with July and August as history; the demo runs on it |
+| `subscription-list/` | an **invented** OT Vendor Subscription List: last month's tab with every matching case (amount off, date off, a purchase from a subscription vendor, a row with nobody in common, one vendor with two subscriptions), the yearly tab, and tabs that must be ignored. The demo runs on it |
+| `baseline/` | a realistic September 2026; the demo runs on it |
 | `injection/` | text that reads like instructions, in the descriptor, memo and cardholder fields |
 | `malformed/` | bad rows, a missing column, only the required columns, an empty export, an Excel-style file |
 | `declined/` | a declined charge next to a normal one |
-| `subscription-changes/` | price rises inside and outside ±10%, a downgrade, usage drift, a card move |
-| `long-history/` | six months of history; a subscription cancelled months ago, one stopped last month |
-| `double-charge/` | the same subscription charged twice on one day |
-| `history-order/` | a later month passed in as history |
-| `usage-billing/` | usage-billed vs fixed-price changes; merchants found through Brex's name and category |
-
-**Formerly known gaps.** `long-history`, `double-charge` and `history-order` each held a case the
-Cog got wrong (a cancelled subscription expected forever, duplicates not flagged, later history
-used as evidence). All three are fixed; their tests are ordinary tests now.
 
 **What the injection fixture checks.** With no model step, an instruction in a descriptor can only
-fail to match a vendor pattern, or match the vendor it names and be treated like any other charge
-from that vendor. When a model step is added, this is the first fixture it must pass.
+fail to match the subscription list, or match the vendor it names and be treated like any other
+charge from that vendor. If a model step is added, this is the first fixture it must pass.
 
 ## Results
 
-None yet. Accuracy is measured against accounting's real codings, which we don't have. When we
-do, results go here as rates and anomalies, never rows.
+None yet on real data. `tools/compare_subscription_list.py` measures the auto-coder against a
+month's tab of accounting's spreadsheet; its results go here as rates and anomalies, never rows.

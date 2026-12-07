@@ -1,0 +1,20 @@
+# How close a charge must be to a row of the OT Vendor Subscription List to
+# count as the same subscription. Settings, not data.
+version: "1"
+status: settings
+
+# "Roughly the same value": within this many percent of the row's amount
+# (last month's, or the yearly tab's). Outside it, a charge that matches on
+# date still matches, flagged with the change.
+amount_tolerance_percent: 10
+
+# "Roughly the same date": posted within this many days of the same day this
+# month as last month's row (Aug 8 -> Sep 3 to Sep 13). Outside it, a charge
+# that matches on amount still matches, flagged. A yearly row matches on its
+# "Month hitting the account" instead.
+date_tolerance_days: 5
+
+# The cardholder is compared as words: case, punctuation and order don't
+# matter, and all of one's words in the other is a match ("Jordan" and "Jordan
+# Lee"; an email is read as its name). Department isn't compared: Brex's
+# Department is often inaccurate.

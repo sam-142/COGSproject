@@ -34,13 +34,8 @@ them recurring software charges, on 6 of the 10 cards. Two of those cards are sh
 
 ## `brex-transactions-2026-07.csv`, `brex-transactions-2026-08.csv`
 
-History for the September file: September's recurring software charges, plus a few one-offs. The
-differences from September are deliberate, so each recurrence label has a case:
-
-| Case | Vendor | Expected label in September |
-|---|---|---|
-| in neither history month | Grafana | `new` |
-| in August only | Canva | `likely-recurring` |
-| September's second Slack charge (seats added) has no earlier match | Slack | `amount-changed` |
-| charged in July and August, not September | Loom | expected but missing |
-| usage-billed, drifting within ±10% | AWS, Datadog, Twilio | `recurring` |
+The months before. The auto-coder no longer reads earlier exports: it matches September against
+accounting's spreadsheet instead. August's subscription charges are what the invented subscription
+list's August tab is built from (`../subscription-list/make_subscription_list.py`), so the matching
+cases are described in `../subscription-list/README.md`. The chase-list builder's tests use them as
+exports of any length.

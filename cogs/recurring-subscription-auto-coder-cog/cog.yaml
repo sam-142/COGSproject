@@ -21,16 +21,12 @@ requires: []
 provides: []
 
 # Every interface below is a task in pixi.toml, run as `pixi run <task>`:
-#   cli   ->  pixi run code month.csv --history earlier.csv ...
+#   cli   ->  pixi run code month.csv --context folder-with-subscription-list.xlsx
 #   demo  ->  pixi run demo
 # The full command line lives in pixi.toml only, so it can't drift from here.
 runner: pixi
 
-# The ways to use this Cog.
-#
-# `check` and `use` exist as tasks but aren't listed: they set up and test a
-# model endpoint, and this Cog doesn't use a model yet. Listing them would claim
-# something the Cog doesn't do. `test` is for development, not for users.
+# The ways to use this Cog. `test` is for development, not for users.
 interfaces:
   - name: cli
     kind: command
@@ -46,15 +42,13 @@ context:
   output_schema: context/output-schema.json
   output_example: context/output-example.json
   transaction_schema: context/transaction.schema.json
-  # Empty by default: real ones come from an override folder (--context).
-  lookup:
-    - context/vendors.yaml
-    - context/known-recurring.yaml
-    - context/coding-rules.yaml
-    - context/chart-of-accounts.yaml
-  # How QuickBooks entries are written. Settings, so the defaults are real.
+  # Never in context/: accounting's OT Vendor Subscription List (.xlsx), read only
+  # from an override folder (--context) as subscription-list.xlsx. Real data.
+  required_lookup:
+    - subscription-list.xlsx
+  # How close a charge must be to a row. Settings, so the defaults are real.
   settings:
-    - context/quickbooks.yaml
+    - context/matching.yaml
 
 # Markdown context for a model. Nothing reads these until the model step exists.
 frames:

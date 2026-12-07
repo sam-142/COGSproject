@@ -4,72 +4,59 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from auto_coder import coding, context, recurrence
+from auto_coder import coding, context, match
 from cog_transactions import SHAPE_VERSION, load, vendors
 
-VERSION = "0.0.1"
+VERSION = "0.1.0"
 
 
 def _sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def run(input_path, history_paths=(), context_dir=None):
-    """`context_dir` is an override folder: its files replace this Cog's defaults."""
+def run(input_path, context_dir=None):
+    """`context_dir` is an override folder: the subscription list, and any
+    settings that replace this Cog's defaults."""
     ctx = context.load(context_dir)
-
     transactions, unparsed, columns = load.load_csv(input_path)
-    columns = [columns]
-    history = []
-    for path in history_paths:
-        txs, bad, cols = load.load_csv(path)
-        history.extend(txs)
-        unparsed.extend(bad)
-        columns.append(cols)
 
-    # History only counts from before the month being coded. A later month
-    # passed as history would otherwise be used as evidence.
-    later = []
-    if transactions:
-        first = min(f"{tx['parsed']['transaction_date']:%Y-%m}" for tx in transactions)
-        later = [t for t in history if f"{t['parsed']['transaction_date']:%Y-%m}" >= first]
-        history = [t for t in history if f"{t['parsed']['transaction_date']:%Y-%m}" < first]
-    unmatched = vendors.identify(transactions, ctx["vendors"], ctx["subscription_categories"])
-    vendors.identify(history, ctx["vendors"], ctx["subscription_categories"])
-    missing = recurrence.label(transactions, history, ctx, history_supplied=bool(history_paths))
-    coding.propose(transactions, ctx)
+    # The month being coded: the one most of the charges are in. Brex's export
+    # runs to the 1st of the next month, so charges dated after this month are
+    # next month's: its run codes them.
+    month = (Counter(f"{tx['parsed']['transaction_date']:%Y-%m}" for tx in transactions).most_common(1)[0][0]
+             if transactions else None)
+    # The spreadsheet as it applies to this month: last month's tab and the yearly tab.
+    reference = None
+    if ctx["subscription_list"] is not None and month:
+        reference = ctx["subscription_list"].for_month(month)
 
-    labels = Counter(tx["inferred"]["recurrence"]["label"] for tx in transactions)
-    vendor_sources = Counter(tx["inferred"]["vendor"]["source"] for tx in transactions)
-    flagged = sum(1 for tx in transactions if tx["inferred"]["recurrence"]["amount_flag"])
+    no_merchant = vendors.identify(transactions)
+    missing = match.match(transactions, reference, ctx["settings"], month)
+    coding.propose(transactions)
+
     statuses = Counter(tx["inferred"]["coding"]["status"] for tx in transactions)
-    # Of the entries made, how many carry a note for a person (a new vendor, one
-    # month of history, an amount that moved)? The entry is made either way.
-    entries = [tx["inferred"]["coding"] for tx in transactions
-               if tx["inferred"]["coding"]["status"] == "ready"]
-    in_scope = len(entries)
-    abstained = sum(1 for c in entries if c["review"])
-    blanks = Counter(k for c in entries for k in c["blank"])
+    matches = Counter(tx["inferred"]["match"]["status"] for tx in transactions)
+    kinds = Counter(tx["inferred"]["match"]["kind"] for tx in transactions if "kind" in tx["inferred"]["match"])
+    ready = [tx["inferred"]["coding"] for tx in transactions if tx["inferred"]["coding"]["status"] == "ready"]
+    flagged = sum(1 for c in ready if c["review"])
 
-    warnings = list(ctx["warnings"])
-    if later:
-        files = sorted({t["source"]["file"] for t in later})
-        warnings.append(f"{len(later)} history row(s) are from the month being coded or later, and were "
-                        f"ignored: {', '.join(files)}")
-    if not history_paths:
-        warnings.append("no history supplied: subscriptions are labelled likely-recurring at best, "
-                        "and only the known-recurring list can establish a vendor")
-    synthetic = [n for n, v in ctx["versions"].items() if v["status"] == "synthetic"]
-    if synthetic:
-        warnings.append(f"synthetic (invented) context files in use: {', '.join(synthetic)}")
-    empty = [n for n, v in ctx["versions"].items() if v["status"] == "empty"]
-    if empty:
-        meaning = {"vendors": "merchants identified by Brex's name and category only",
-                   "known-recurring": "only history can establish a vendor",
-                   "coding-rules": "ACCOUNT comes from Brex; CLASS and DEPARTMENT stay blank unless Brex has them",
-                   "chart-of-accounts": "rules aren't checked"}
-        warnings.append("no real file supplied for: " +
-                        "; ".join(f"{n} ({meaning[n]})" for n in empty))
+    warnings = []
+    if reference is None:
+        warnings.append("no subscription list (subscription-list.xlsx): nothing is matched, so no memos are "
+                        "written and every charge is left for the chase-list builder")
+    elif reference.tab is None:
+        found = ", ".join(f"'{t['tab']}' ({t['month']})" for t in reference.month_tabs) or "none"
+        warnings.append(f"the subscription list has no month tab from the 3 months before this one, so only "
+                        f"its yearly tab is matched against. Month tabs found, by the month most of their "
+                        f"charges are in: {found}")
+    elif reference.months_back > 1:
+        warnings.append(f"the subscription list has no tab for last month; matched against '{reference.tab}' "
+                        f"({reference.month}), the most recent earlier tab")
+    if reference is not None and reference.dated_later:
+        n = reference.dated_later
+        warnings.append(f"{n} row{'s' if n > 1 else ''} on the '{reference.tab}' tab {'are' if n > 1 else 'is'} "
+                        f"dated {month} or later, so {'they are' if n > 1 else 'it is'} left out: "
+                        f"{'they belong' if n > 1 else 'it belongs'} to this month's tab, or the date is mistyped")
 
     return {
         "run": {
@@ -77,39 +64,34 @@ def run(input_path, history_paths=(), context_dir=None):
             "version": VERSION,
             "transaction_shape": SHAPE_VERSION,
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            # There is no model step yet. When there is, its binding goes here.
+            # There is no model step. If one is added, its binding goes here.
             "mode": "strict",
             "binding": None,
-            "inputs": {
-                "month": {"file": Path(input_path).name, "sha256": _sha256(input_path)},
-                "history": [{"file": Path(p).name, "sha256": _sha256(p)} for p in history_paths],
-            },
-            # How much of each export was read: names and counts, never values.
-            "columns": columns,
+            "inputs": {"month": {"file": Path(input_path).name, "sha256": _sha256(input_path)}},
+            # The month coded; charges dated after it are left for next month's run.
+            "month": month,
+            # How much of the export was read: names and counts, never values.
+            "columns": [columns],
             "context": ctx["versions"],
-            "tolerance": recurrence.TOLERANCE,
+            "settings": ctx["settings"],
+            # What was matched against: counts and the tab name, never rows.
+            "subscription_list": reference.summary() if reference is not None else None,
             "counts": {
                 "transactions": len(transactions),
-                "history_transactions": len(history),
-                # Which months the history covers, so a missing file is visible.
-                "history_months": sorted({f"{t['parsed']['transaction_date']:%Y-%m}" for t in history}),
                 "unparsed_rows": len(unparsed),
-                "unmatched_descriptors": len(unmatched),
-                # Where each charge's vendor came from: the vendor list (context),
-                # Brex's Merchant Name (export), or nowhere (none).
-                "vendor_sources": dict(sorted(vendor_sources.items())),
-                "amount_flags": flagged,
-                "labels": dict(sorted(labels.items())),
+                "no_merchant_name": len(no_merchant),
+                "match": dict(sorted(matches.items())),
+                "matched_on": dict(sorted(kinds.items())),
                 "coding": dict(sorted(statuses.items())),
-                # How many QuickBooks entries have each field blank.
-                "blank_fields": dict(sorted(blanks.items())),
+                "memos_flagged": flagged,
+                "expected_but_missing": len(missing),
             },
-            # Share of QuickBooks entries flagged for a person to check.
-            "abstention_rate": round(abstained / in_scope, 3) if in_scope else None,
+            # Share of memos written with a flag for a person to check.
+            "abstention_rate": round(flagged / len(ready), 3) if ready else None,
             "warnings": warnings,
         },
         "transactions": transactions,
         "expected_but_missing": missing,
-        "unmatched_descriptors": unmatched,
+        "no_merchant_name": no_merchant,
         "unparsed": unparsed,
     }

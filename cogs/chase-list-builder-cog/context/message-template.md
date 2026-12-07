@@ -1,8 +1,10 @@
-A charge on the card ending {card_last4} ({cardholder}) needs a few details for accounting:
+Hi {cardholder}, accounting needs a few details on {count} {charges} on your card:
 
-> {merchant}, {amount} {currency}{original_amount} on {date}{status_note}
+--- each charge ---
+{n}. {merchant}, {amount} {currency}{original_amount} on {date}, card ending {card_last4}{status_note}
+--- after the charges ---
 
-Whoever made this charge, could you reply in this thread with:
+For each one, could you reply in this thread with:
 {questions}
 
 Copy this and fill it in:

@@ -20,14 +20,9 @@ PARSED_FIELDS = (
     "original_currency",
     "type",
     "reference_id",
-    "brex_category",
     "memo",
     "receipt_attached",
     "spender_department",
-    "brex_account",
-    "brex_class",
-    "brex_department",
-    "brex_vendor",
 )
 # A row without these can't be used at all; it is listed as unparsed.
 REQUIRED_PARSED = ("transaction_id", "status", "transaction_date", "merchant_descriptor", "amount")
@@ -40,7 +35,7 @@ INFERRED_SOURCES = (
     "history",   # earlier months of transactions
     "rule",      # a rule from context/, applied to this transaction
     "match",     # matched against another transaction (pending -> posted)
-    "export",    # derived directly from export values (e.g. Brex's Merchant Name and Category)
+    "export",    # derived directly from export values (e.g. Brex's Merchant Name)
     "model",     # a model's answer; never treated as read from the statement
     "none",      # nothing could be worked out; the object says why
 )

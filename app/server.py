@@ -1,16 +1,19 @@
 """A local web page over both Cogs, for the accounting team.
 
-Drop in this month's Brex statement (and earlier months), press Run, and get back:
-  - the updated statement, with subscription memos filled in (the auto-coder);
-  - the review report (the auto-coder);
-  - a Slack draft for every charge still without a memo (the chase-list builder).
+Drop in this month's Brex statement and the OT Vendor Subscription List, press
+Run, and get back:
+  - the QuickBooks upload file: every posted charge, with the memo copied from
+    the subscription list where it matched (the auto-coder);
+  - the review report: every charge, what happened to it and why (the auto-coder);
+  - one Slack message per person, for every charge still without a memo (the
+    chase-list builder).
 
 This app contains no Cog logic and imports no Cog code. It runs each Cog exactly
 as a person would from the terminal, through its pixi tasks, and reads the files
 they write:
 
-    auto-coder          pixi run code <statement> --history <earlier...> --out <dir>
-    chase-list builder  pixi run draft <the auto-coder's .upload.csv> --out <dir>
+    auto-coder          pixi run code <statement> --context <dir> --out <dir>
+    chase-list builder  pixi run draft <statement> --coded <the auto-coder's .recurring.json> --out <dir>
 
 So each Cog runs in its own environment, and the page can't drift from what the
 command line does.
@@ -28,11 +31,13 @@ Standard library only.
     pixi run --manifest-path app/pixi.toml ui [--context DIR] [--log FILE] [--port 8765] [--no-browser]
 """
 import argparse
+import csv
 import json
 import os
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -52,6 +57,20 @@ PAGE = Path(__file__).with_name("static") / "index.html"
 MAX_UPLOAD = 50 * 1024 * 1024          # 50 MB per run: far more than a year of statements
 COG_TIMEOUT = 300                       # seconds; the first run of a Cog may install its environment
 
+# Context files the Cogs know by name. An uploaded file must have one of these
+# names: it replaces the Cog's default (or the launcher's context folder's copy)
+# for that run only.
+CONTEXT_FILES = {
+    "subscription-list.xlsx": "auto-coder: the OT Vendor Subscription List, downloaded as .xlsx",
+    "matching.yaml": "auto-coder: how close a charge must be to the list's row",
+    "cards.yaml": "chase-list builder: cards, channels and users",
+    "chase-policy.yaml": "chase-list builder: what is chased and what is asked",
+    "message-template.md": "chase-list builder: the Slack message wording",
+}
+
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+          "October", "November", "December"]
+
 
 class CogError(Exception):
     """A Cog run failed; the message is the Cog's own error line."""
@@ -63,6 +82,10 @@ def _cog_env():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PIXI_", "CONDA_"))}
     env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep)
                                   if f"{os.sep}.pixi{os.sep}envs{os.sep}" not in p)
+    # UTF-8 everywhere. On Windows, Python otherwise reads, writes and prints in
+    # the local code page, and a "±" or "→" in a Cog's output stops the run.
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     return env
 
 
@@ -70,8 +93,8 @@ def run_cog(manifest, task, args):
     """`pixi run <task> <args>` in a Cog. Paths in args must be absolute."""
     cmd = ["pixi", "run", "-q", "--manifest-path", str(manifest), task, *map(str, args)]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, env=_cog_env(),
-                           cwd=REPO, timeout=COG_TIMEOUT)
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           env=_cog_env(), cwd=REPO, timeout=COG_TIMEOUT)
     except subprocess.TimeoutExpired:
         raise CogError(f"{manifest.parent.name} took longer than {COG_TIMEOUT}s") from None
     if r.returncode != 0:
@@ -102,30 +125,67 @@ class App:
                 .replace("{{CONTEXT}}", _html(context))
                 .replace("{{LOG}}", _html(log)))
 
-    def run(self, statement, history):
-        """statement: (filename, bytes); history: [(filename, bytes)]."""
+    def run(self, statement, uploaded_context=()):
+        """statement: (filename, bytes); uploaded_context: [(filename, bytes)]."""
         run_id = secrets.token_hex(6)
         base = self.workdir / run_id
         month = _save(base / "inputs", statement, "statement")
-        earlier = [_save(base / "inputs" / f"history-{i}", f, f"history-{i}") for i, f in enumerate(history)]
-        context = ["--context", self.context_dir] if self.context_dir else []
+        context_dir, context_used = self._context(base / "context", uploaded_context)
+
+        # Each Cog gets the folder only if it holds one of that Cog's files: a
+        # Cog refuses a context folder with none of its own (a likely mistake).
+        def context_for(cog):
+            names = {n for n, about in CONTEXT_FILES.items() if about.startswith(cog)}
+            if context_dir and any((Path(context_dir) / n).exists() for n in names):
+                return ["--context", context_dir]
+            return []
 
         auto_out = base / "auto-coder"
-        run_cog(AUTO_CODER, "code", [month, *(["--history", *earlier] if earlier else []),
-                                     "--out", auto_out, *context])
-        auto = json.loads((auto_out / f"{month.stem}.recurring.json").read_text(encoding="utf-8"))
-        upload = auto_out / f"{month.stem}.upload.csv"
+        run_cog(AUTO_CODER, "code", [month, "--out", auto_out, *context_for("auto-coder")])
+        coded = auto_out / f"{month.stem}.recurring.json"
+        auto = json.loads(coded.read_text(encoding="utf-8"))
 
+        # The chase-list builder reads the same Brex export, and skips what the
+        # auto-coder matched to the subscription list.
         chase_out = base / "chase-list"
         log = ["--log", self.log_path] if self.log_path else ["--no-log"]
-        run_cog(CHASE_LIST, "draft", [upload, "--out", chase_out, *context, *log])
+        run_cog(CHASE_LIST, "draft", [month, "--coded", coded, "--out", chase_out,
+                                      *context_for("chase-list builder"), *log])
         chase_json = next(chase_out.glob("*.chase.json"))
         chase = json.loads(chase_json.read_text(encoding="utf-8"))
 
         files = {p.name: p for folder in (auto_out, chase_out) for p in folder.iterdir() if p.is_file()}
         with self.lock:
             self.runs[run_id] = files
-        return _response(run_id, auto, chase, files)
+        response = _response(run_id, auto, chase, files)
+        response["context"] = context_used
+        return response
+
+    def _context(self, folder, uploaded):
+        """The context folder for one run: the launcher's folder (if any) with the
+        uploaded files laid over it, file by file. Returns (folder or None, [used])."""
+        names = {}
+        for filename, data in uploaded:
+            name = Path(filename or "").name
+            if name not in CONTEXT_FILES:
+                raise ValueError(f"{name or 'a file'} isn't a context file the Cogs know. "
+                                 f"Expected one of: {', '.join(CONTEXT_FILES)}")
+            names[name] = data
+        if not names:
+            used = sorted(p.name for p in (self.context_dir.iterdir() if self.context_dir else [])
+                          if p.name in CONTEXT_FILES)
+            return self.context_dir, [{"file": n, "from": "context folder"} for n in used]
+        folder.mkdir(parents=True)
+        used = {}
+        if self.context_dir:
+            for p in self.context_dir.iterdir():
+                if p.name in CONTEXT_FILES and p.is_file():
+                    shutil.copy(p, folder / p.name)
+                    used[p.name] = "context folder"
+        for name, data in names.items():
+            (folder / name).write_bytes(data)
+            used[name] = "uploaded"
+        return folder, [{"file": n, "from": used[n]} for n in sorted(used)]
 
     def file(self, run_id, name):
         with self.lock:
@@ -153,11 +213,11 @@ def _save(folder, upload, fallback):
 
 # File suffix -> (label, description, shown as a main download?)
 LABELS = {
-    ".upload.csv": ("Updated statement", "The Brex statement with subscription memos filled in. Upload this to QuickBooks.", True),
-    ".recurring-review.csv": ("Review report", "Every subscription charge, why it counts as one, and what to check.", True),
-    ".drafts.md": ("Slack drafts", "Every drafted message, grouped by channel, for review before sending.", True),
+    ".upload.csv": ("QuickBooks upload file", "Every posted charge in accounting's eight columns, with the memo from the subscription list where it matched. Upload this to QuickBooks.", True),
+    ".recurring-review.csv": ("Review report", "Every charge, what happened to it and why, with the subscription list's row it matched or came closest to. What needs a look comes first.", True),
+    ".subscriptions.csv": ("Subscriptions identified", "Only the charges matched to the subscription list, with the row each matched and its memo beside what the upload file got. For checking the matching.", False),
+    ".drafts.md": ("Slack drafts", "One message per person, for review before sending.", True),
     ".chase-list.csv": ("Chase list", "Every charge and whether it was drafted, skipped or needs routing.", False),
-    ".quickbooks.csv": ("QuickBooks entries", "One row per subscription charge, in QuickBooks' nine fields.", False),
     ".recurring.json": ("Auto-coder results (JSON)", "Everything the auto-coder worked out, for tools.", False),
     ".chase.json": ("Chase-list results (JSON)", "Everything the chase-list builder worked out, for tools.", False),
 }
@@ -168,6 +228,21 @@ def _label(name):
         if name.endswith(suffix):
             return info
     return name, "", False
+
+
+# The auto-coder's review CSV, shown on the page: every charge, its outcome, why
+# and exactly what didn't match; then the list's rows nothing matched.
+CHARGE_COLUMNS = ("outcome", "reason", "mismatches", "merchant", "amount", "transaction_date", "status", "card_last4",
+                  "user", "list_row", "change_percent", "days_off", "date_matches", "amount_matches",
+                  "card_matches", "cardholder_matches")
+
+
+def _charges(files):
+    review = next((p for n, p in files.items() if n.endswith(".recurring-review.csv")), None)
+    if review is None:
+        return []
+    with open(review, newline="", encoding="utf-8") as f:
+        return [{k: row.get(k, "") for k in CHARGE_COLUMNS} for row in csv.DictReader(f)]
 
 
 def _response(run_id, auto, chase, files):
@@ -190,11 +265,11 @@ def _response(run_id, auto, chase, files):
     by_id = {tx["id"]: tx for tx in chase["transactions"]}
     drafts = []
     for d in chase["drafts"]:
-        p = by_id[d["transaction_id"]]["parsed"]
-        drafts.append({"channel": d["channel"], "needs_routing": d["needs_routing"], "text": d["text"],
-                       "merchant": p.get("merchant_name") or p["merchant_descriptor"],
-                       "cardholder": p.get("cardholder") or "",
-                       "amount": f"{p['amount']:.2f}", "date": p["transaction_date"]})
+        charges = [by_id[t]["parsed"] for t in d["transaction_ids"]]
+        drafts.append({"to": d["to"] or "", "needs_routing": d["needs_routing"], "text": d["text"],
+                       "charges": [{"merchant": p.get("merchant_name") or p["merchant_descriptor"],
+                                    "amount": f"{p['amount']:.2f}", "date": p["transaction_date"]}
+                                   for p in charges]})
 
     a, c = auto["run"]["counts"], chase["run"]["counts"]
     return {
@@ -202,16 +277,27 @@ def _response(run_id, auto, chase, files):
         "downloads": downloads,
         "counts": {
             "transactions": a["transactions"],
+            # Memos actually copied: a matched row whose memo cell is blank copies nothing.
             "memos": sum(1 for tx in auto["transactions"]
                          if tx["inferred"]["coding"]["status"] == "ready"
-                         and tx["inferred"]["coding"]["from"]["MEMO"] == "template"),
+                         and tx["inferred"]["coding"]["source"] == "context"
+                         and tx["inferred"]["coding"]["memo"]),
             "flagged": len(flagged),
-            "drafts": c["chase"].get("draft", 0),
+            "not_charged": len(auto["expected_but_missing"]),
+            "messages": c["drafts"],
+            "charges_chased": c["charges_in_drafts"],
             "needs_routing": c["chase"].get("needs-routing", 0),
-            "history_months": a["history_months"],
         },
-        "missing": [m["vendor"] for m in auto["expected_but_missing"]],
+        "subscription_list": auto["run"]["subscription_list"],
+        # Flagged: last month's subscriptions (and yearly ones due now) with no charge this month.
+        # A month-tab row shows the date it was charged; a yearly row has no date, only its month.
+        "missing": [{"vendor": m["vendor"], "row": f"{m['tab']}, row {m['row']}",
+                     "charged": m["date"] or (f"yearly, due in {MONTHS[m['month'] - 1]}" if m["month"] else "yearly"),
+                     "amount": f"{m['amount']:.2f}" if m["amount"] is not None else "",
+                     "flag": m["flag"]}
+                    for m in auto["expected_but_missing"]],
         "flagged": flagged,
+        "charges": _charges(files),
         "drafts": drafts,
         "warnings": ([f"Auto-coder: {w}" for w in auto["run"]["warnings"]]
                      + [f"Chase-list builder: {w}" for w in chase["run"]["warnings"]]),
@@ -287,9 +373,20 @@ def make_handler(app):
             statements = [f for f in fields.get("statement", []) if f[1]]
             if len(statements) != 1:
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": "add exactly one statement for the month"})
-            history = [f for f in fields.get("history", []) if f[1]]
+            # Only the subscription list is uploaded: it's the source of truth. The
+            # other context files (cards, settings, the message wording) come from
+            # the launch --context folder, never the page.
+            uploaded_context = []
+            # The OT Vendor Subscription List keeps whatever name Google gave the
+            # download; the Cogs know it as subscription-list.xlsx.
+            for filename, data in [f for f in fields.get("sublist", []) if f[1]][-1:]:
+                if not (filename or "").lower().endswith(".xlsx"):
+                    return self._json(HTTPStatus.BAD_REQUEST, {"error": (
+                        f"{Path(filename or 'that file').name} isn't an .xlsx file. In Google Sheets: "
+                        "File → Download → Microsoft Excel (.xlsx)")})
+                uploaded_context.append(("subscription-list.xlsx", data))
             try:
-                return self._json(HTTPStatus.OK, app.run(statements[0], history))
+                return self._json(HTTPStatus.OK, app.run(statements[0], uploaded_context))
             except (CogError, ValueError) as e:
                 return self._json(HTTPStatus.BAD_REQUEST, {"error": str(e)})
 
@@ -300,10 +397,45 @@ def serve(app, port):
     return ThreadingHTTPServer(("127.0.0.1", port), make_handler(app))
 
 
+# Ctrl+C, kill, closing the terminal (SIGHUP on a Mac or Linux), and closing the
+# window or Ctrl+Break on Windows (SIGBREAK).
+STOP_SIGNALS = [s for s in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", None),
+                            getattr(signal, "SIGBREAK", None)) if s is not None]
+MARKER = ".cogs-app"
+
+
 def _ignore_signals():
-    for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", None)):
-        if sig is not None:
-            signal.signal(sig, signal.SIG_IGN)
+    for sig in STOP_SIGNALS:
+        signal.signal(sig, signal.SIG_IGN)
+
+
+def _in_use(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def remove_leftovers():
+    """Delete the temporary folders of earlier runs that didn't get to clean up
+    (the computer shut down, or Windows ended the process before it finished).
+    Only folders this app made (they hold a marker file) and whose page isn't
+    still running. Returns how many were removed."""
+    removed = 0
+    for d in Path(tempfile.gettempdir()).glob("cogs-app-*"):
+        marker = d / MARKER
+        if not marker.is_file():
+            continue
+        try:
+            port = int(marker.read_text().strip())
+        except (OSError, ValueError):
+            port = None
+        if port and _in_use(port):
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+        removed += not d.exists()
+    return removed
 
 
 def _path(p):
@@ -330,8 +462,17 @@ def main(argv=None):
     if context_dir and not context_dir.is_dir():
         sys.exit(f"error: --context folder not found: {context_dir}")
 
+    leftovers = remove_leftovers()
+    if leftovers:
+        print(f"Deleted {leftovers} folder(s) of uploads left over from an earlier run.", flush=True)
     app = App(context_dir, _path(args.log) if args.log else None)
-    server = serve(app, args.port)
+    try:
+        server = serve(app, args.port)
+    except OSError:
+        app.close()
+        sys.exit(f"error: port {args.port} is in use: is the page already running? "
+                 f"Close the other window first, or use --port")
+    (app.workdir / MARKER).write_text(str(server.server_address[1]))
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     print(f"Running at {url}  (this computer only)", flush=True)
     print("Press Ctrl+C to stop. Uploaded files and results are deleted when it stops.", flush=True)
@@ -341,9 +482,8 @@ def main(argv=None):
     def stop(signum, frame):
         _ignore_signals()               # a second signal mustn't interrupt the clean-up
         raise KeyboardInterrupt
-    for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", None)):
-        if sig is not None:
-            signal.signal(sig, stop)
+    for sig in STOP_SIGNALS:
+        signal.signal(sig, stop)
 
     if not args.no_browser:
         threading.Timer(0.5, webbrowser.open, [url]).start()

@@ -31,17 +31,13 @@ COLUMNS = {
     "original_currency": ("Original Currency", False),
     "type": ("Type", False),
     "reference_id": ("Card Transaction Reference ID", False),
-    "brex_category": ("Brex Category", False),
     "memo": ("Memo", False),
     "receipt_attached": ("Receipt URL", False),
     "spender_department": ("Department", False),
-    # The fully qualified name (e.g. "Expenses:Software Subscriptions") is what
-    # accounting enters as the QuickBooks ACCOUNT.
-    "brex_account": ("Integration Debit Line Category Fully Qualified Name", False),
-    "brex_class": ("Integration Class", False),
-    "brex_department": ("Integration Department", False),
-    "brex_vendor": ("Integration Vendor", False),
 }
+# Not read, on purpose: Brex's own suggestions (Brex Category and the Integration
+# columns: account, class, department, vendor). Accounting says they're often
+# wrong, so nothing may be decided from them.
 assert tuple(COLUMNS) == PARSED_FIELDS, "COLUMNS must map every parsed field, in order"
 
 # Payment Status -> our status. "Pending" is an assumption: the one real export

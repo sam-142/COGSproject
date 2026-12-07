@@ -38,7 +38,7 @@ def run(inputs, coded_path=None, log_path=None, context_dir=None, template_path=
     rows_read = sum(len(b) for b in batches)
 
     transactions = combine.dedupe(batches)
-    unmatched = vendors.identify(transactions, ctx["vendors"], ctx["subscription_categories"])
+    unmatched = vendors.identify(transactions)
     transactions, superseded = combine.link(transactions)
     transactions.sort(key=lambda tx: (tx["parsed"]["transaction_date"], tx["id"]))
 
@@ -56,16 +56,15 @@ def run(inputs, coded_path=None, log_path=None, context_dir=None, template_path=
         warnings.append(f"synthetic or placeholder context files in use: {', '.join(synthetic)}")
     empty = [n for n, v in ctx["versions"].items() if v["status"] == "empty"]
     if empty:
-        meaning = {"vendors": "merchants identified by Brex's name and category only",
-                   "cards": "every chase needs routing"}
+        meaning = {"cards": "no channels known; messages go to each person anyway"}
         warnings.append("no real file supplied for: " +
                         "; ".join(f"{n} ({meaning.get(n, 'empty')})" for n in empty))
     if not log_path:
         warnings.append("no chase log: charges chased before will be drafted again")
     if not coded_path and not select.subscription_vendors(transactions, ctx["policy"]["subscription_memo_marker"]):
-        # Probably the raw Brex export rather than the auto-coder's updated statement.
-        warnings.append("no subscription memos in the input and no --coded: is this the raw Brex export? "
-                        "Run the auto-coder first and use its .upload.csv, or subscriptions are chased too")
+        # Nothing says which charges are subscriptions, so they'd be chased too.
+        warnings.append("no --coded and no subscription memos in the input: subscriptions are chased too. "
+                        "Run the auto-coder first and pass its .recurring.json with --coded")
     matched = [tx["id"] for tx in transactions if "pending_match" in tx["inferred"]]
     if matched:
         warnings.append(f"{len(matched)} posted charge(s) linked to a pending one by matching card, "
@@ -95,15 +94,16 @@ def run(inputs, coded_path=None, log_path=None, context_dir=None, template_path=
                 "duplicates_dropped": rows_read - len(transactions) - len(superseded),
                 "pending_superseded": len(superseded),
                 "unparsed_rows": len(unparsed),
-                "unmatched_descriptors": len(unmatched),
+                "no_merchant_name": len(unmatched),
                 "chase": dict(sorted(statuses.items())),
                 "drafts": len(drafted),
+                "charges_in_drafts": sum(len(d["transaction_ids"]) for d in drafted),
             },
             "warnings": warnings,
         },
         "transactions": transactions,
         "superseded": superseded,
         "drafts": drafted,
-        "unmatched_descriptors": unmatched,
+        "no_merchant_name": unmatched,
         "unparsed": unparsed,
     }

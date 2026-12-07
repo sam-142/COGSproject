@@ -11,25 +11,19 @@ One folder per case. Each has its CSVs and a README saying what it tests and wha
 
 | Folder | Used by | What it tests |
 |---|---|---|
-| [`context/`](context/) | both | the **invented** context files (vendors, coding rules, chart of accounts, known recurring, cards) the tests and demos run on. The Cogs' own defaults are empty |
-| [`baseline/`](baseline/) | both | a realistic month (September 2026) and two months of history |
+| [`context/`](context/) | chase-list | the **invented** cards the tests and demo run on. The Cog's own default is empty |
+| [`baseline/`](baseline/) | both | a realistic month (September 2026), and July and August (August's charges are what the invented subscription list's August tab is built from) |
 | [`three-day-exports/`](three-day-exports/) | chase-list | two exports three days apart; pending charges that post in between |
 | [`injection/`](injection/) | both | text written as instructions, in the descriptor, memo and cardholder fields |
 | [`malformed/`](malformed/) | both | bad rows, a missing column, only the required columns, an empty export, an Excel-style file |
-| [`subscription-changes/`](subscription-changes/) | auto-coder | price rises inside and outside tolerance, a downgrade, usage drift, a card move |
-| [`long-history/`](long-history/) | auto-coder | six months of history; one subscription cancelled months ago, one stopped last month |
-| [`double-charge/`](double-charge/) | auto-coder | the same subscription charged twice on the same day |
-| [`history-order/`](history-order/) | auto-coder | a later month passed in as history |
-| [`usage-billing/`](usage-billing/) | auto-coder | a usage-billed jump, a fixed-price rise, a subscription not on the vendor list, a monthly contractor |
+| [`subscription-list/`](subscription-list/) | auto-coder | an invented OT Vendor Subscription List (.xlsx) in the real layout: last month's tab with every matching case, the yearly tab, and tabs that must be ignored |
 | [`routing/`](routing/) | chase-list | charges on an unknown card and with no card number |
 | [`receipts/`](receipts/) | chase-list | every combination of receipt attached and memo filled in |
 | [`declined/`](declined/) | both | a declined charge next to a normal one |
-| [`after-auto-coder/`](after-auto-coder/) | chase-list | the auto-coder's updated statement: only charges with no memo are chased |
+| [`statement-period/`](statement-period/) | both | September plus two charges dated the 1st of next month, which the export includes and the list's tabs don't |
+| [`after-auto-coder/`](after-auto-coder/) | chase-list | an export where subscriptions already carry memos: charges with a memo aren't chased |
 | [`matching/`](matching/) | chase-list | two visits to the same place, a hold that never posts, the same merchant on another card |
 | [`slack-safety/`](slack-safety/) | chase-list | descriptors and names that would ping a channel or break formatting |
-
-**Formerly known gaps.** `long-history`, `double-charge` and `history-order` each described something
-the auto-coder got wrong; all three are now fixed, and their tests are ordinary tests.
 
 ## How the Cogs use these
 
@@ -49,10 +43,11 @@ Every CSV here uses **Brex's real export layout**: the same 70 columns, in the s
 export accounting sent. All values are fake. `tools/profile_export.py` reports a match against the
 real header.
 
-The Cogs read only 22 of those columns; the reader (`cog_transactions/load.py`) drops the other 48
-as each row is read. To prove that, the test files fill some dropped columns with recognisable fake
+The Cogs read only 17 of those columns; the reader (`cog_transactions/load.py`) drops the other 53
+as each row is read, including Brex's own suggested category and coding, which accounting says are
+often wrong. To prove that, the test files fill some dropped columns with recognisable fake
 values (`…@fake-spender.example` emails, `receipts.fake-brex.example` links, "Fake Approver",
-"Fake Attendee"), and each Cog has a test that fails if any of them appears in its output.
+"Fake Attendee", Brex's category and suggested account), and each Cog has a test that fails if any of them appears in its output.
 
 | Brex column | Read as | Required | Notes |
 |---|---|---|---|
@@ -60,20 +55,17 @@ values (`…@fake-spender.example` emails, `receipts.fake-brex.example` links, "
 | `Payment Status` | `status` | yes | `Cleared` → posted, `Declined` → declined, `Pending` → pending (assumed; not seen in a real export yet). Anything else: the row is unparsed |
 | `Transaction Date` | `transaction_date` | yes | `MM/DD/YYYY` |
 | `Posted Date` | `posted_date` | yes | blank unless posted |
-| `Last 4` | `card_last4` | yes | becomes the QuickBooks REF NO. |
+| `Last 4` | `card_last4` | yes | the card the charge was on; routes chases |
 | `User` | `cardholder` | yes | the card's user; whether that's always the spender is an open question |
 | `Merchant Name` | `merchant_name` | yes | Brex's cleaned-up name |
 | `Statement Descriptor` | `merchant_descriptor` | yes | raw card-network text |
 | `Amount`, `Currency` | `amount`, `currency` | yes | plain numbers (`45`, `1843.27`); `$` or `,` makes the row unparsed |
 | `Original Amount`, `Original Currency` | `original_amount`, `original_currency` | no | filled on every row; only mentioned when the currency differs |
 | `Type` | `type` | no | always `Card` so far |
-| `Card Transaction Reference ID` | `reference_id` | no | candidate for QuickBooks REF NO. |
-| `Brex Category` | `brex_category` | no | |
+| `Card Transaction Reference ID` | `reference_id` | no | read, not used by either Cog |
 | `Memo` | `memo` | no | empty in the real export; the test files use it for injection cases |
 | `Receipt URL` | `receipt_attached` | no | only *whether* it's filled; the link is never kept |
-| `Department` | `spender_department` | no | the spender's team in Brex |
-| `Integration Debit Line Category Fully Qualified Name` | `brex_account` | no | the expense account set in Brex, as QuickBooks names it; becomes the QuickBooks ACCOUNT |
-| `Integration Class`, `Integration Department`, `Integration Vendor` | `brex_class`, `brex_department`, `brex_vendor` | no | empty or nearly empty in the real export |
+| `Department` | `spender_department` | no | the spender's team in Brex; the department in the subscription memo |
 
 **Refunds** are written here as negative amounts. The real export had none, so how Brex shows them is
 still unknown.

@@ -1,9 +1,0 @@
-# Charges accounting already knows recur: direct debits, standing orders,
-# annual renewals. A vendor here counts as established with no history.
-#
-# EMPTY BY DEFAULT. Put accounting's real list in an override folder.
-#   - {vendor: <vendor id>, cadence: monthly, amount: 336.00}   # amount optional
-version: "1"
-status: empty
-
-recurring: []

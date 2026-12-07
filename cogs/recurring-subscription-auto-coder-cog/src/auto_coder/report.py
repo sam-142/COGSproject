@@ -1,179 +1,239 @@
-"""Write results: the upload file (the Brex CSV with subscription memos filled
-in), the QuickBooks file, a review CSV for accounting, the full JSON, and a
-terminal summary."""
+"""Write results: the upload file for QuickBooks, a review CSV with every
+charge's outcome, the reason for it and exactly what didn't match, plus the
+list's rows nothing matched; the full JSON; and a terminal summary."""
 import csv
 import json
 from pathlib import Path
 
-from auto_coder.coding import QB_COLUMNS
-from cog_transactions.load import COLUMNS
 from cog_transactions.shape import to_json
 
-MEMO_COLUMN = COLUMNS["memo"][0]
-ID_COLUMN = COLUMNS["transaction_id"][0]
+# The file accounting uploads to QuickBooks: exactly these columns, in this
+# order. One row per posted charge; the Memo is blank where nothing matched
+# (the chase-list builder asks about those). Receipt File Name is blank for now.
+UPLOAD_COLUMNS = ["Transaction Date", "Amount", "Merchant", "Card Last 4", "User", "Memo",
+                  "Department", "Receipt File Name"]
 
-# The order labels appear in the review file and summary: what needs a look first.
-SHOWN = ["amount-changed", "new", "likely-recurring", "recurring"]
+def _upload_rows(result):
+    rows = []
+    for tx in result["transactions"]:
+        p, cod = tx["parsed"], tx["inferred"]["coding"]
+        # Pending charges post later; next month's are in next month's upload.
+        if p["status"] != "posted" or cod["status"] == "next-month":
+            continue
+        rows.append({
+            "Transaction Date": f"{p['transaction_date']:%m/%d/%Y}",
+            "Amount": f"{p['amount']:.2f}",
+            "Merchant": p["merchant_name"] or p["merchant_descriptor"],
+            "Card Last 4": p["card_last4"] or "",
+            "User": p["cardholder"] or "",
+            "Memo": cod.get("memo") or (p["memo"] or "").strip(),
+            "Department": p["spender_department"] or "",
+            "Receipt File Name": "",
+        })
+    return rows
+
+
+# Every charge's outcome, in the order a person should look at them.
+OUTCOMES = {
+    "matched-flagged": "matched, but the date or the amount moved (memo copied)",
+    "possible-duplicate": "its row on the list was already matched to another charge",
+    "on-list-no-row-fits": "the vendor is on the list, but no row fits",
+    "not-charged": "FLAG: a subscription from last month (or a yearly one due now) with no charge this "
+                   "month: cancelled, missed, or billed differently?",
+    "not-charged-month-end": "FLAG: a subscription charged at the very end of last month, with no charge "
+                             "this month: it may bill early next month",
+    "matched-pending": "matched, but pending: memo once it posts",
+    "not-on-list": "the vendor isn't on the list",
+    "no-merchant-name": "no Merchant Name on the export",
+    "no-list": "no subscription list was supplied",
+    "next-month": "dated the 1st of next month (the export runs to it): next month's run codes it",
+    "refund": "a refund",
+    "declined": "a declined charge",
+    "matched": "matched on date and amount (memo copied)",
+}
+CHECKS = ("date", "amount", "card", "cardholder")
 
 REVIEW_COLUMNS = [
-    "label", "quickbooks", "review", "memo", "memo_from", "vendor", "merchant_name", "merchant_descriptor",
-    "amount", "currency", "change_vs_last", "transaction_date", "status", "card_last4", "cardholder",
-    "account", "account_from", "class", "department", "blank_fields",
-    "months_seen", "reason", "transaction_id",
+    # Each failed check: the Brex column and the list's column, with both values.
+    "outcome", "reason", "mismatches", "memo", "merchant", "amount", "transaction_date", "posted_date", "status",
+    "card_last4", "user", "department",
+    # The row it matched, or for an unmatched charge the same vendor's closest row.
+    "list_row", "list_amount", "list_date", "change_percent", "days_off",
+    *(f"{c}_matches" for c in CHECKS),
+    "transaction_id",
 ]
+# For debugging: only the charges identified as subscriptions (matched to a row
+# on the list, pending or posted), with that row and its memo beside what the
+# upload file got, so a blank or wrong memo can be traced to its row.
+SUBSCRIPTION_COLUMNS = [
+    "outcome", "merchant", "amount", "transaction_date", "posted_date", "status", "card_last4", "user",
+    "upload_memo", "list_memo", "list_tab", "list_row", "list_kind", "list_date", "list_amount",
+    "change_percent", "days_off", *(f"{c}_matches" for c in CHECKS), "flags", "transaction_id",
+]
+MONTHS = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
-def _change_text(change):
-    if not change or change["change_percent"] is None:
-        return ""
-    return f"{change['change_percent']:+g}% vs {change['last_amount']:.2f} ({change['month']})"
+def _outcome(tx):
+    m = tx["inferred"]["match"]
+    if m["status"] != "unmatched" and tx["parsed"]["status"] == "pending":
+        return "matched-pending"
+    return m["outcome"]
+
+
+def _reason(tx, outcome):
+    m, cod = tx["inferred"]["match"], tx["inferred"]["coding"]
+    if m["status"] == "unmatched":
+        return m["reason"]
+    where = "last month's row" if m["kind"] == "monthly" else "the yearly tab's row"
+    if outcome == "matched-pending":
+        return f"matches {where}; pending, so no memo until it posts"
+    if cod.get("source") == "export":
+        note = f"matches {where}; the memo already on the charge is kept"
+        return note + (f"; {cod['review']}" if cod.get("review") else "")
+    return cod.get("review") or f"date and amount match {where}"
+
+
+def _missing_row(m):
+    """A list row nothing matched: no charge, so the charge's columns are blank."""
+    return {**{c: "" for c in REVIEW_COLUMNS},
+            "outcome": "not-charged-month-end" if m["month_end"] else "not-charged",
+            "reason": m["flag"],
+            "merchant": m["vendor"],
+            "list_row": f"{m['tab']}, row {m['row']}",
+            "list_amount": f"{m['amount']:.2f}" if m["amount"] is not None else "",
+            "list_date": m["date"] or (MONTHS[m["month"]] if m.get("month") else "")}
 
 
 def _review_rows(result):
     rows = []
     for tx in result["transactions"]:
-        rec, cod, p = tx["inferred"]["recurrence"], tx["inferred"]["coding"], tx["parsed"]
-        if rec["label"] not in SHOWN:
-            continue
-        entry, sources = cod.get("entry", {}), cod.get("from", {})
+        p, m, cod = tx["parsed"], tx["inferred"]["match"], tx["inferred"]["coding"]
+        outcome = _outcome(tx)
+        # The row it matched, or the closest row for one that didn't.
+        near = m if "tab" in m else m.get("closest") or {}
+        ref, checks = near.get("reference") or {}, near.get("checks") or {}
         rows.append({
-            "label": rec["label"],
-            "quickbooks": cod["status"],
-            "review": cod.get("review") or "",
-            # The memo this charge gets in the upload file: calculated from the
-            # subscription memo formula (template), or one already on the charge (export).
-            "memo": entry.get("MEMO", ""),
-            "memo_from": sources.get("MEMO", "") if entry.get("MEMO") else "",
-            "vendor": tx["inferred"]["vendor"]["id"],
-            "merchant_name": p["merchant_name"] or "",
-            "merchant_descriptor": p["merchant_descriptor"],
+            "outcome": outcome,
+            "reason": _reason(tx, outcome),
+            "mismatches": "; ".join(near.get("mismatches") or []),
+            # Exactly what the upload file's Memo gets (blank for pending, declined and
+            # next month's, which aren't in it).
+            "memo": ((cod.get("memo") or (p["memo"] or "").strip())
+                     if p["status"] == "posted" and cod["status"] != "next-month" else ""),
+            "merchant": p["merchant_name"] or p["merchant_descriptor"],
             "amount": f"{p['amount']:.2f}",
-            "currency": p["currency"],
-            "change_vs_last": _change_text(rec["evidence"]["vs_last_charge"]),
             "transaction_date": p["transaction_date"].isoformat(),
+            "posted_date": p["posted_date"].isoformat() if p["posted_date"] else "",
             "status": p["status"],
-            "card_last4": p["card_last4"],
-            "cardholder": p["cardholder"],
-            "account": entry.get("ACCOUNT", ""),
-            "account_from": sources.get("ACCOUNT", ""),
-            "class": entry.get("CLASS", ""),
-            "department": entry.get("DEPARTMENT", ""),
-            "blank_fields": " ".join(cod.get("blank", [])),
-            "months_seen": " ".join(rec["evidence"]["months_seen"]),
-            # Why it's a subscription: every piece of evidence, e.g. "on the vendor
-            # list as a subscription; Brex category: Recurring software & SaaS;
-            # charged in 2 earlier months (2026-07, 2026-08)".
-            "reason": "; ".join(rec.get("why_subscription") or []) or rec["reason"],
+            "card_last4": p["card_last4"] or "",
+            "user": p["cardholder"] or "",
+            "department": p["spender_department"] or "",
+            "list_row": f"{near['tab']}, row {near['row']}" if near.get("tab") else "",
+            "list_amount": f"{ref['amount']:.2f}" if ref.get("amount") is not None else "",
+            "list_date": ref.get("date") or (MONTHS[ref["month"]] if ref.get("month") else ""),
+            "change_percent": f"{near['change_percent']:+g}" if near.get("change_percent") is not None else "",
+            "days_off": "" if near.get("days_off") is None else str(near["days_off"]),
+            **{f"{c}_matches": ("yes" if checks[c] else "no") if c in checks else "" for c in CHECKS},
             "transaction_id": tx["id"],
         })
-    rows.sort(key=lambda r: (SHOWN.index(r["label"]), r["vendor"], r["transaction_date"]))
+    rows += [_missing_row(m) for m in result["expected_but_missing"]]
+    order = list(OUTCOMES)
+    rows.sort(key=lambda r: (order.index(r["outcome"]), r["merchant"].lower(), r["transaction_date"]))
     return rows
 
 
-def _quickbooks_rows(result):
-    ready = [tx for tx in result["transactions"] if tx["inferred"]["coding"]["status"] == "ready"]
-    ready.sort(key=lambda tx: (tx["parsed"]["transaction_date"], tx["id"]))
-    return [tx["inferred"]["coding"]["entry"] for tx in ready]
-
-
-def memos_to_write(result):
-    """Transaction id -> memo, for every entry whose memo the Cog wrote."""
-    return {tx["id"]: tx["inferred"]["coding"]["entry"]["MEMO"]
-            for tx in result["transactions"]
-            if tx["inferred"]["coding"]["status"] == "ready"
-            and tx["inferred"]["coding"]["from"]["MEMO"] == "template"}
-
-
-def write_upload(result, month_path, out_path):
-    """The file accounting uploads to QuickBooks: the original Brex CSV, every
-    row and every column exactly as exported, with the Memo filled on subscription
-    rows. A memo already in the export is never overwritten.
-
-    Unlike every other output, this one keeps all of the export's columns,
-    because it *is* the export. It belongs wherever the export does (private/)."""
-    raw = Path(month_path).read_bytes()
-    bom = raw.startswith(b"\xef\xbb\xbf")
-    text = raw.decode("utf-8-sig")
-    newline = "\r\n" if "\r\n" in text else "\n"
-    reader = csv.DictReader(text.splitlines())
-    header = list(reader.fieldnames or [])
-    if MEMO_COLUMN not in header:
-        header.append(MEMO_COLUMN)
-    memos = memos_to_write(result)
+def _subscription_rows(result):
     rows = []
-    for row in reader:
-        if row.get(ID_COLUMN, "").strip() in memos and not (row.get(MEMO_COLUMN) or "").strip():
-            row[MEMO_COLUMN] = memos[row[ID_COLUMN].strip()]
-        rows.append(row)
-    with open(out_path, "w", newline="", encoding="utf-8-sig" if bom else "utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=header, lineterminator=newline)
-        w.writeheader()
-        w.writerows(rows)
-    return Path(out_path)
+    for tx in result["transactions"]:
+        p, m, cod = tx["parsed"], tx["inferred"]["match"], tx["inferred"]["coding"]
+        if m["status"] == "unmatched":
+            continue
+        ref = m["reference"]
+        in_upload = p["status"] == "posted" and cod["status"] != "next-month"
+        rows.append({
+            "outcome": _outcome(tx),
+            "merchant": p["merchant_name"] or p["merchant_descriptor"],
+            "amount": f"{p['amount']:.2f}",
+            "transaction_date": p["transaction_date"].isoformat(),
+            "posted_date": p["posted_date"].isoformat() if p["posted_date"] else "",
+            "status": p["status"],
+            "card_last4": p["card_last4"] or "",
+            "user": p["cardholder"] or "",
+            # What the upload file's Memo got (pending charges aren't in it), and
+            # the matched row's memo on the list.
+            "upload_memo": (cod.get("memo") or (p["memo"] or "").strip()) if in_upload else "(not in the upload: pending)",
+            "list_memo": m["memo"],
+            "list_tab": m["tab"],
+            "list_row": m["row"],
+            "list_kind": m["kind"],
+            "list_date": ref.get("date") or (MONTHS[ref["month"]] if ref.get("month") else ""),
+            "list_amount": f"{ref['amount']:.2f}" if ref.get("amount") is not None else "",
+            "change_percent": f"{m['change_percent']:+g}" if m.get("change_percent") is not None else "",
+            "days_off": "" if m.get("days_off") is None else str(m["days_off"]),
+            **{f"{c}_matches": "yes" if m["checks"][c] else "no" for c in CHECKS},
+            "flags": "; ".join(m.get("flags") or []),
+            "transaction_id": tx["id"],
+        })
+    rows.sort(key=lambda r: (r["merchant"].lower(), r["transaction_date"]))
+    return rows
 
 
-def write(result, out_dir, month_path=None):
+def write(result, out_dir):
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     stem = Path(result["run"]["inputs"]["month"]["file"]).stem
-    qb_path = out_dir / f"{stem}.quickbooks.csv"
+    upload_path = out_dir / f"{stem}.upload.csv"
     review_path = out_dir / f"{stem}.recurring-review.csv"
     json_path = out_dir / f"{stem}.recurring.json"
-    paths = []
-    if month_path is not None:
-        paths.append(write_upload(result, month_path, out_dir / f"{stem}.upload.csv"))
-
-    # Exactly the columns QuickBooks entry uses, in that order, and nothing else.
-    with qb_path.open("w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=QB_COLUMNS)
-        w.writeheader()
-        w.writerows(_quickbooks_rows(result))
-    with review_path.open("w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=REVIEW_COLUMNS)
-        w.writeheader()
-        w.writerows(_review_rows(result))
+    subs_path = out_dir / f"{stem}.subscriptions.csv"
+    for path, columns, rows in ((upload_path, UPLOAD_COLUMNS, _upload_rows(result)),
+                                (review_path, REVIEW_COLUMNS, _review_rows(result)),
+                                (subs_path, SUBSCRIPTION_COLUMNS, _subscription_rows(result))):
+        with path.open("w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=columns)
+            w.writeheader()
+            w.writerows(rows)
     json_path.write_text(json.dumps(result, indent=2, default=to_json) + "\n", encoding="utf-8")
-    return (*paths, qb_path, review_path, json_path)
+    return upload_path, review_path, json_path, subs_path
 
 
 def summary(result):
-    run = result["run"]
-    lines = []
+    run, lines = result["run"], []
     rows = _review_rows(result)
-    width = max((len(r["vendor"]) for r in rows), default=6)
-    for label in SHOWN:
-        group = [r for r in rows if r["label"] == label]
+    # Charge by charge for what needs a look; the rest as counts.
+    if result["expected_but_missing"]:
+        lines.append(f"\nFLAGGED: subscriptions from last month with no charge this month "
+                     f"({len(result['expected_but_missing'])})")
+        for m in result["expected_but_missing"]:
+            amount = f"{m['amount']:.2f}" if m["amount"] is not None else "-"
+            lines.append(f"  {m['vendor'][:28]:<28} {amount:>9}  {m['kind']}, {m['tab']} row {m['row']}")
+            lines.append(f"  {'':<28} {m['flag']}")
+    for outcome in ("matched-flagged", "possible-duplicate", "on-list-no-row-fits", "matched-pending"):
+        group = [r for r in rows if r["outcome"] == outcome]
         if not group:
             continue
-        lines.append(f"\n{label} ({len(group)})")
+        lines.append(f"\n{outcome} ({len(group)}): {OUTCOMES[outcome]}")
         for r in group:
-            shown = (f"account {r['account'] or '(blank)'}" if r["quickbooks"] == "ready"
-                     else r["quickbooks"])
-            lines.append(f"  {r['vendor']:<{width}}  {r['amount']:>9} {r['currency']}  "
-                         f"{r['transaction_date']}  card {r['card_last4']}  {shown}")
-            note = r["review"] or (r["reason"] if r["quickbooks"] != "ready" else "")
-            if note:
-                lines.append(f"  {'':<{width}}  {note}")
-
-    if result["expected_but_missing"]:
-        lines.append(f"\nexpected but missing ({len(result['expected_but_missing'])})")
-        for m in result["expected_but_missing"]:
-            last = f"last {m['last_amount']:.2f}" if m["last_amount"] is not None else "no history"
-            lines.append(f"  {m['vendor']:<{width}}  seen {' '.join(m['months_seen']) or '-'}  {last}")
-
+            lines.append(f"  {r['merchant'][:28]:<28} {r['amount']:>9}  {r['transaction_date']}  card {r['card_last4']}")
+            lines.append(f"  {'':<28} {r['reason']}")
+            for mm in filter(None, r["mismatches"].split("; ")):
+                lines.append(f"  {'':<28}   {mm}")
+    counts = {o: sum(r["outcome"] == o for r in rows) for o in OUTCOMES}
+    lines.append("\noutcomes: " + ", ".join(f"{o} {n}" for o, n in counts.items() if n))
     c = run["counts"]
-    files = run["inputs"]["history"]
-    lines.append(f"\nhistory: {len(files)} file(s), covering "
-                 f"{', '.join(c['history_months']) or 'no months'}")
-    lines.append(f"{c['transactions']} transactions, {c['history_transactions']} in history, "
-                 f"{c['unparsed_rows']} unparsed rows, {c['unmatched_descriptors']} unmatched descriptors")
-    lines.append("quickbooks: " + ", ".join(f"{k} {v}" for k, v in c["coding"].items()))
-    lines.append(f"subscription memos written: {len(memos_to_write(result))}")
-    if c["blank_fields"]:
-        lines.append("blank in QuickBooks entries: " +
-                     ", ".join(f"{k} {v}" for k, v in c["blank_fields"].items()))
+    sl = run.get("subscription_list")
+    lines.append("")
+    if sl:
+        lines.append("subscription list: "
+                     + (f"month tab '{sl['last_month_tab']}' ({sl['last_month']}, {sl['last_month_charges']} charges"
+                        + (")" if sl["months_back"] == 1 else f", {sl['months_back']} months back)")
+                        if sl["last_month_tab"] else "no month tab from the 3 months before")
+                     + f"; {sl['yearly_subscriptions']} yearly, {sl['yearly_due_this_month']} due this month")
+    lines.append(f"{c['transactions']} transactions, {c['unparsed_rows']} unparsed rows")
+    lines.append("matched: " + ", ".join(f"{k} {v}" for k, v in c["match"].items()))
+    lines.append("memo status: " + ", ".join(f"{k} {v}" for k, v in c["coding"].items()))
     if run["abstention_rate"] is not None:
-        lines.append(f"flagged for review: {run['abstention_rate']:.1%} of QuickBooks entries")
+        lines.append(f"flagged for review: {c['memos_flagged']} ({run['abstention_rate']:.1%} of memos)")
     for w in run["warnings"]:
         lines.append(f"WARNING: {w}")
     return "\n".join(lines)

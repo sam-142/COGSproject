@@ -10,7 +10,7 @@
     "transactions",
     "superseded",
     "drafts",
-    "unmatched_descriptors",
+    "no_merchant_name",
     "unparsed"
   ],
   "properties": {
@@ -41,7 +41,7 @@
           "type": "string"
         },
         "transaction_shape": {
-          "const": "0.2.0"
+          "const": "0.3.0"
         },
         "at": {
           "type": "string",
@@ -302,26 +302,24 @@
       }
     },
     "drafts": {
-      "description": "Messages for a person to review and send. Nothing in here has been sent.",
+      "description": "One message per person (Brex's User), for a person to review and send. Nothing in here has been sent.",
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "id",
-          "transaction_id",
-          "channel",
+          "to",
           "needs_routing",
+          "transaction_ids",
           "text"
         ],
         "properties": {
           "id": {
             "type": "string"
           },
-          "transaction_id": {
-            "type": "string"
-          },
-          "channel": {
+          "to": {
+            "description": "The cardholder; null when the export has no name.",
             "type": [
               "string",
               "null"
@@ -330,16 +328,17 @@
           "needs_routing": {
             "type": "boolean"
           },
+          "transaction_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
           "text": {
             "type": "string"
           }
         }
-      }
-    },
-    "unmatched_descriptors": {
-      "type": "array",
-      "items": {
-        "type": "string"
       }
     },
     "unparsed": {
@@ -352,6 +351,13 @@
           "reason"
         ]
       }
+    },
+    "no_merchant_name": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Descriptors of charges with no Merchant Name."
     }
   }
 }

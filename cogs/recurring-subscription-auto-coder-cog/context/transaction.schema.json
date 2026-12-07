@@ -52,14 +52,9 @@
         "original_currency",
         "type",
         "reference_id",
-        "brex_category",
         "memo",
         "receipt_attached",
-        "spender_department",
-        "brex_account",
-        "brex_class",
-        "brex_department",
-        "brex_vendor"
+        "spender_department"
       ],
       "properties": {
         "transaction_id": {
@@ -152,13 +147,6 @@
           ],
           "description": "Brex `Card Transaction Reference ID`"
         },
-        "brex_category": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Brex `Brex Category`"
-        },
         "memo": {
           "type": [
             "string",
@@ -179,34 +167,6 @@
             "null"
           ],
           "description": "Brex `Department` (the spender's team in Brex)"
-        },
-        "brex_account": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Brex `Integration Debit Line Category Fully Qualified Name` (the expense account as QuickBooks names it)"
-        },
-        "brex_class": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Brex `Integration Class`"
-        },
-        "brex_department": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Brex `Integration Department`"
-        },
-        "brex_vendor": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "Brex `Integration Vendor`"
         }
       }
     },
@@ -230,14 +190,9 @@
             "original_currency",
             "type",
             "reference_id",
-            "brex_category",
             "memo",
             "receipt_attached",
-            "spender_department",
-            "brex_account",
-            "brex_class",
-            "brex_department",
-            "brex_vendor"
+            "spender_department"
           ]
         }
       },
@@ -262,10 +217,10 @@
       },
       "properties": {
         "vendor": {
+          "description": "Brex's Merchant Name as a vendor id; null when the export has no Merchant Name.",
           "type": "object",
           "required": [
             "id",
-            "category",
             "source"
           ],
           "properties": {
@@ -275,24 +230,8 @@
                 "null"
               ]
             },
-            "category": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "pattern": {
-              "type": "string"
-            },
             "reason": {
               "type": "string"
-            },
-            "billing": {
-              "enum": [
-                "usage",
-                "fixed",
-                null
-              ]
             }
           }
         }

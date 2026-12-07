@@ -1,14 +1,15 @@
 ---
 frame: recurring-subscriptions
-version: "0.0.1"
+version: "0.0.2"
 status: draft
 ---
 
 # Recurring subscriptions on the OpenTeams Brex card
 
 Org context for a model working on this Cog. It describes how recurring charges actually behave
-here. It is not a list of instructions, and it is not the lookup data: vendor patterns and the
-known recurring list are in `context/`.
+here. It is not a list of instructions, and it is not the lookup data: accounting's own record of
+subscriptions is the OT Vendor Subscription List (`subscription-list.xlsx`, from the context
+folder).
 
 ## What the card looks like
 
@@ -20,8 +21,8 @@ known recurring list are in `context/`.
   necessarily the person who set up a subscription on it.
 - **Card numbers:** the PDF statement shows the cardholder's name but not the last four digits of
   the card. The online view shows both.
-- **Brex's category** is a guess from the vendor name, and accounting doesn't use it. Don't treat
-  `Software` as evidence that a charge is a subscription.
+- **Brex's category and its suggested coding** (account, class, department, vendor) are guesses,
+  and accounting says they're often wrong. The Cogs don't read them.
 
 ## How recurring charges behave
 
@@ -35,8 +36,18 @@ known recurring list are in `context/`.
   different amounts may be two separate accounts, each recurring on its own.
 - **Descriptors vary for the same vendor,** and change between pending and posted. Pending charges
   can show a placeholder amount or descriptor until they settle, two to four days later.
-- **Annual subscriptions** appear once a year and look like one-offs unless someone has listed
-  them.
+- **Annual subscriptions** appear once a year. Accounting lists them on the spreadsheet's yearly
+  tab, with the month each one hits.
+- **A vendor can sell both:** a subscription and one-off purchases (an add-on, an order). The
+  subscription comes on about the same day for about the same amount each month; a purchase
+  doesn't.
+
+## How accounting records them
+
+Each month accounting copies the month's subscription charges onto a new tab of the OT Vendor
+Subscription List: the date, vendor, amount, card, the account's owner, the department and entity
+it serves, and the memo to paste into QuickBooks. So last month's tab is the best guide to this
+month's: the same subscriptions, the same memos.
 
 ## What isn't a subscription
 
@@ -53,6 +64,5 @@ normal, and is not a reason to doubt that it's recurring.
 
 ## Placeholders, until accounting confirms
 
-- Which subscriptions are annual, and when they renew.
 - Which recurring charges are direct debits or standing orders.
 - Whether a price change above some amount needs approval before it's coded.

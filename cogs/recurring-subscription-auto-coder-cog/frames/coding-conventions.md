@@ -1,62 +1,51 @@
 ---
 frame: coding-conventions
-version: "0.0.1"
+version: "0.0.4"
 status: draft
 ---
 
-# How OpenTeams codes card charges in QuickBooks
+# How OpenTeams gets card charges into QuickBooks
 
-Org context for a model working on this Cog. The actual rules and the chart of accounts are lookup
-data in `context/`; this explains what they mean and how accounting uses them.
+Org context for a model working on this Cog. The memos come from accounting's OT Vendor
+Subscription List; this explains what they are and how accounting uses them.
 
-## What goes in a QuickBooks entry
+## The upload
 
-Accounting enters each card charge in QuickBooks with nine fields:
+Accounting uploads a file of the month's posted card charges to QuickBooks with eight columns:
+Transaction Date, Amount, Merchant, Card Last 4, User, Memo, Department and Receipt File Name. The
+memo is what accounting adds; the rest comes from Brex.
 
-| Field | What it holds here |
-|---|---|
-| DATE | the transaction date |
-| REF NO. | the last four digits of the card the charge was on |
-| TYPE | credit card expense (or credit) |
-| PAYEE | the vendor |
-| ACCOUNT | the expense account, by its fully qualified name |
-| MEMO | what the purchase was |
-| CLASS | the line of business |
-| DEPARTMENT | the team |
-| CHARGE | the amount |
+## The subscription memo
 
-Brex already carries an expense account on every charge, which becomes ACCOUNT. It has no class or
-department, and its memo is almost always empty, so those fields are often blank. Accounting also
-wants to know **what the purchase is**; the vendor name gives a rough idea, but more detail is
-better, especially at month end.
+Every subscription charge gets the memo from the OT Vendor Subscription List: the "Memo to paste
+in QB" on last month's row for the same subscription (or on the yearly tab). The spreadsheet builds
+it with a formula:
+
+```
+<Vendor> Paid by OT, Serving <Department Serving> <Entity Serving> <Category and/or Event>
+```
+
+The Vendor is Brex's Merchant Name. Department Serving, Entity Serving and Category are
+accounting's own; Brex's Department is a different thing and usually disagrees. The Cog copies the
+memo as written rather than rebuilding it.
+
+A memo already on a charge is never replaced: someone wrote it on purpose.
 
 ## Month end
 
 The card is reconciled every month. A charge without enough information goes into a **clearing
-account** so the month can close, and has to be moved to the right account later. An entry that is
-right first time saves that adjustment. A wrong value costs more than a blank one, because nobody
-looks at it again.
+account** so the month can close, and has to be fixed later. Charges that aren't subscriptions are
+chased with their cardholders by the chase-list builder, not here.
 
-## How a recurring charge is usually entered
+## When a memo needs a second look
 
-The same way as last month. A recurring charge's entry changes only when something about it
-changes: it moves to another team, the vendor's product changes, or it starts being used by a
-different line of business. A coding rule (vendor → payee, account, class, department) records the
-way accounting enters a vendor, and overrides what Brex has.
+The memo is still copied; these are flagged for a person to check:
 
-## When an entry needs a second look
+- **The amount moved** by more than 10% from last month's row: a price rise, added seats, a
+  downgrade, or a usage-billed service having a big month.
+- **The date moved** by more than 5 days, or a yearly subscription came in another month.
+- **Another card** than last month's.
 
-The entry is still written; these are flagged for a person to check:
-
-- **A new vendor**, or one seen in only one earlier month.
-- **An amount outside its usual range**: a price rise or added seats on a fixed-price vendor, or a
-  big swing on a usage-billed one.
-
-A pending charge gets no entry until it posts: the amount and descriptor can still change.
-
-## Placeholders, until accounting confirms
-
-- Whether the account on each Brex charge is one accounting chose, or one Brex filled in.
-- Where class and department come from, if not Brex.
-- The real chart of accounts, classes and departments.
-- How software spend is split between accounts, for example hosting versus subscriptions.
+A charge from a listed vendor that fits no row (a one-off purchase, or a second charge for one
+subscription) gets no memo and is asked about. A pending charge gets no memo until it posts: the
+amount can still change.

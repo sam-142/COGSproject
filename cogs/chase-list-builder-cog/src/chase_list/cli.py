@@ -43,10 +43,16 @@ def cmd_sent(args):
     result = json.loads(_path(args.result).read_text(encoding="utf-8"))
     if result.get("run", {}).get("cog") != "chase-list-builder-cog":
         sys.exit(f"error: {args.result} isn't output from chase-list-builder-cog")
+    # A draft id records every charge in that message; a transaction id records
+    # just that charge (a message sent with one line taken out).
     wanted = set(args.only or [])
-    drafts = [d for d in result["drafts"]
-              if not wanted or d["id"] in wanted or d["transaction_id"] in wanted]
-    unknown = wanted - {d["id"] for d in drafts} - {d["transaction_id"] for d in drafts}
+    sent = []                               # (transaction id, draft)
+    for d in result["drafts"]:
+        for tx_id in d["transaction_ids"]:
+            if not wanted or d["id"] in wanted or tx_id in wanted:
+                sent.append((tx_id, d))
+    known = {d["id"] for d in result["drafts"]} | {t for d in result["drafts"] for t in d["transaction_ids"]}
+    unknown = wanted - known
     if unknown:
         sys.exit(f"error: not in this result: {', '.join(sorted(unknown))}")
 
@@ -55,36 +61,38 @@ def cmd_sent(args):
     have = {e["transaction_id"] for e in entries}
     txs = {tx["id"]: tx for tx in result["transactions"]}
     added = 0
-    for d in drafts:
-        if d["transaction_id"] in have:
+    for tx_id, d in sent:
+        if tx_id in have:
             continue
-        tx = txs[d["transaction_id"]]
+        tx = txs[tx_id]
         tx["parsed"]["transaction_date"] = date.fromisoformat(tx["parsed"]["transaction_date"])
         entries.append({**combine.summary(tx), "status": tx["parsed"]["status"],
-                        "channel": d["channel"], "sent_on": date.today().isoformat()})
+                        "to": d["to"], "sent_on": date.today().isoformat()})
         added += 1
     log.write(log_path, entries)
-    print(f"recorded {added} sent message(s) in {log_path} ({len(entries)} in total)")
+    print(f"recorded {added} charge(s) as chased in {log_path} ({len(entries)} in total)")
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="chase_list")
     sub = ap.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("draft", help="find charges to chase and draft a message for each (sends nothing)")
-    p.add_argument("exports", nargs="+", help="one or more CSV exports, any date range, may overlap")
-    p.add_argument("--coded", help="the auto-coder's .recurring.json output, to skip what it coded")
+    p = sub.add_parser("draft", help="find charges to chase and draft one message per person (sends nothing)")
+    p.add_argument("exports", nargs="+", help="one or more Brex CSV exports, any date range, may overlap")
+    p.add_argument("--coded", help="the auto-coder's .recurring.json for the same export: what it matched "
+                                    "to the subscription list isn't chased")
     p.add_argument("--log", default=DEFAULT_LOG, help=f"chase log (default: ./{DEFAULT_LOG})")
     p.add_argument("--no-log", action="store_true", help="ignore the chase log for this run")
     p.add_argument("--context", help="folder of context files that replace this Cog's defaults, "
-                                      "file by file (vendors, cards, policy, template)")
+                                      "file by file (cards, policy, template)")
     p.add_argument("--template", help="message template to use instead of context/message-template.md")
     p.add_argument("--out", default="output", help="where to write results (default: ./output)")
     p.set_defaults(func=cmd_draft)
 
     p = sub.add_parser("sent", help="record which drafts a person actually sent")
     p.add_argument("result", help="the .chase.json file the drafts came from")
-    p.add_argument("--only", nargs="+", help="draft or transaction ids; default is every draft")
+    p.add_argument("--only", nargs="+", help="draft ids (every charge in that message) or transaction ids; "
+                                              "default is every draft")
     p.add_argument("--log", default=DEFAULT_LOG, help=f"chase log (default: ./{DEFAULT_LOG})")
     p.set_defaults(func=cmd_sent)
 
